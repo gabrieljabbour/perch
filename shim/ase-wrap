@@ -1,0 +1,174 @@
+#!/bin/bash
+# ase-wrap — turn ANY command into an ASE-emitting agent session.
+#
+# Usage:
+#   ase-wrap --project NAME [--summary "what it's doing"] -- <command> [args...]
+#
+# Emits (per spec/ASE.md):
+#   spawned                    on start
+#   working                    heartbeat every 30s while the command runs
+#   done    (exit 0)           \
+#   failed  (nonzero exit)      > when the command exits
+#   ended                      /
+#
+# Delivery: always writes the ~/.agents/sessions/<uuid>.json registry file
+# (atomically); also sends to ~/.agents/events.sock if a listener is up.
+# Dependencies: bash + a working python3 (stdlib only). All failures fail
+# open — the wrapped command's stdout/stderr/exit code pass through untouched.
+#
+# Optional env:
+#   ASE_PARENT   session uuid of the spawning session (sets "parent")
+#   ASE_HOME     override the registry root (default: ~/.agents)
+#   ASE_PYTHON   path to a known-good python3, if PATH's one is broken
+
+# Intentionally NOT `set -e`: emission failures must never kill the payload.
+set -uo pipefail
+
+PROJECT=""
+USER_SUMMARY=""
+
+usage() {
+  echo "usage: ase-wrap --project NAME [--summary TEXT] -- <command> [args...]" >&2
+  exit 2
+}
+
+while [ $# -gt 0 ]; do
+  case "$1" in
+    --project) PROJECT="${2:-}"; shift 2 ;;
+    --summary) USER_SUMMARY="${2:-}"; shift 2 ;;
+    --) shift; break ;;
+    -h|--help) usage ;;
+    *) echo "ase-wrap: unknown argument: $1" >&2; usage ;;
+  esac
+done
+[ -n "$PROJECT" ] || usage
+[ $# -gt 0 ] || usage
+
+# Some machines have a broken `python3` on PATH (e.g. a 0-byte homebrew shim
+# that "succeeds" while doing nothing). Probe by OUTPUT, not exit code.
+ase_find_python() {
+  local cand
+  if [ -n "${ASE_PYTHON:-}" ]; then
+    if [ "$("$ASE_PYTHON" -c 'print(7)' 2>/dev/null)" = "7" ]; then
+      printf '%s' "$ASE_PYTHON"; return 0
+    fi
+  fi
+  for cand in python3 /usr/bin/python3 /usr/local/bin/python3 /opt/homebrew/bin/python3; do
+    command -v "$cand" >/dev/null 2>&1 || continue
+    if [ "$("$cand" -c 'print(7)' 2>/dev/null)" = "7" ]; then
+      printf '%s' "$cand"; return 0
+    fi
+  done
+  return 1
+}
+PY="$(ase_find_python || true)"
+
+AGENT_ROOT="${ASE_HOME:-$HOME/.agents}"
+SOCK="$AGENT_ROOT/events.sock"
+SESSIONS_DIR="$AGENT_ROOT/sessions"
+mkdir -p "$SESSIONS_DIR" 2>/dev/null || true
+
+SESSION="$(uuidgen 2>/dev/null | tr 'A-Z' 'a-z')"
+SESSION="${SESSION:-$$-$(date +%s)}"
+PARENT="${ASE_PARENT:-}"
+CWD="$(pwd)"
+CMD_DESC="$*"
+
+emit() {  # emit <event> <summary> <priority>
+  [ -n "$PY" ] || return 0
+  ASE_EVENT_NAME="$1" ASE_SUMMARY="$2" ASE_PRIORITY="$3" \
+  ASE_SESSION="$SESSION" ASE_PARENT="$PARENT" ASE_PROJECT="$PROJECT" \
+  ASE_CWD="$CWD" ASE_SOCK="$SOCK" ASE_SESSIONS_DIR="$SESSIONS_DIR" \
+  "$PY" - <<'PYEOF' 2>/dev/null || true
+import json, os, socket, tempfile
+from datetime import datetime, timezone
+
+now = datetime.now(timezone.utc).isoformat(timespec="seconds").replace("+00:00", "Z")
+event = {
+    "v": 1,
+    "session": os.environ["ASE_SESSION"],
+    "agent": "ase-wrap",
+    "parent": os.environ.get("ASE_PARENT") or None,
+    "project": os.environ.get("ASE_PROJECT", ""),
+    "cwd": os.environ.get("ASE_CWD", ""),
+    "ts": now,
+    "event": os.environ["ASE_EVENT_NAME"],
+    "summary": os.environ.get("ASE_SUMMARY", "")[:120],
+    "artifact": None,
+    "attention": {"priority": os.environ.get("ASE_PRIORITY", "low"), "expires": None},
+}
+line = json.dumps(event) + "\n"
+
+sessions_dir = os.environ["ASE_SESSIONS_DIR"]
+session = event["session"]
+try:
+    os.makedirs(sessions_dir, exist_ok=True)
+    safe = "".join(c for c in session if c.isalnum() or c in "-_")
+    if safe:
+        fd, tmp = tempfile.mkstemp(dir=sessions_dir, prefix=".tmp-")
+        with os.fdopen(fd, "w") as f:
+            f.write(line)
+        os.replace(tmp, os.path.join(sessions_dir, f"{safe}.json"))
+except Exception:
+    pass
+
+sock_path = os.environ["ASE_SOCK"]
+try:
+    if os.path.exists(sock_path):
+        conn = socket.socket(socket.AF_UNIX, socket.SOCK_STREAM)
+        conn.settimeout(1.0)
+        conn.connect(sock_path)
+        conn.sendall(line.encode())
+        conn.close()
+except Exception:
+    pass
+PYEOF
+  return 0
+}
+
+START_TS="$(date +%s)"
+
+emit spawned "started: ${USER_SUMMARY:-$CMD_DESC}" low
+
+"$@" &
+CMD_PID=$!
+
+# Heartbeat loop: `working` every 30s while the payload lives.
+# NOTE: kill -0 on an unreaped child ZOMBIE still succeeds (bash 3.2 has no
+# `wait -n`), so we must detect zombie state via ps to exit the loop promptly.
+payload_alive() {
+  kill -0 "$CMD_PID" 2>/dev/null || return 1
+  local state
+  state="$(ps -o stat= -p "$CMD_PID" 2>/dev/null || true)"
+  # Empty stat = process already gone (observed on macOS for zombies);
+  # anything containing Z = zombie not yet reaped. Neither is alive.
+  [ -n "$state" ] || return 1
+  case "$state" in
+    *Z*) return 1 ;;
+  esac
+  return 0
+}
+
+# Poll once a second; emit a `working` heartbeat every 30 ticks.
+HB=0
+while payload_alive; do
+  sleep 1
+  HB=$((HB + 1))
+  if [ "$HB" -ge 30 ] && payload_alive; then
+    HB=0
+    ELAPSED=$(( $(date +%s) - START_TS ))
+    emit working "running ($((ELAPSED / 60))m $((ELAPSED % 60))s): ${USER_SUMMARY:-$CMD_DESC}" low
+  fi
+done
+
+wait "$CMD_PID"
+CODE=$?
+
+if [ "$CODE" -eq 0 ]; then
+  emit done "finished successfully (exit 0): ${USER_SUMMARY:-$CMD_DESC}" low
+else
+  emit failed "failed (exit $CODE): ${USER_SUMMARY:-$CMD_DESC}" med
+fi
+emit ended "session ended (exit $CODE)" low
+
+exit "$CODE"
