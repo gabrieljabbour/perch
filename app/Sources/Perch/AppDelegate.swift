@@ -23,6 +23,10 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
             cards?.anchorTop = top
             cards?.refreshFromStore()
         }
+        // Cards live on the same pinned display as the island.
+        cards.screenProvider = { [weak rail] in
+            rail?.pinnedScreen ?? RailWindow.pickScreen()
+        }
 
         // While the island is expanded (hover inspection), triage cards hide:
         // the expanded island IS the information surface.

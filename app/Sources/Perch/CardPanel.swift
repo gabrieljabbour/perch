@@ -27,6 +27,11 @@ final class CardPanelController: ObservableObject {
     @Published var spotlight: CardVM? = nil
 
     let store: SessionStore
+    /// Right edge comes from the rail's pinned screen - never NSScreen.main
+    /// (focus-following teleported cards to the wrong display, same bug class
+    /// as the island's).
+    var screenProvider: (() -> NSScreen)?
+
     /// Island top edge (screen y). Cards stack downward from here when set.
     var anchorTop: CGFloat?
     /// Island hover expansion suppresses cards: one information surface at a time.
@@ -114,7 +119,7 @@ final class CardPanelController: ObservableObject {
 
     private func show() {
         guard !suppressed else { return }
-        guard let screen = NSScreen.main else { return }
+        guard let screen = (screenProvider?() ?? NSScreen.main) else { return }
         var height: CGFloat = 20
         if spotlight != nil {
             height += Self.cardHeight + (queueCount > 0 ? 28 : 0)

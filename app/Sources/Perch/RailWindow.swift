@@ -404,11 +404,26 @@ final class RailWindow {
     private var hoverTimer: Timer?
     private var collapseAt: Date?
 
+    /// The island lives on the RIGHTMOST display - "fused to the screen edge".
+    /// NEVER NSScreen.main: .main follows keyboard focus, so on this machine's
+    /// three displays every relayout while the user's focus moved teleported
+    /// the island to another screen's right edge - i.e. a display seam, i.e.
+    /// "stuck in the middle of the screen". Pinned once; re-pinned only when
+    /// the display arrangement itself changes.
+    private(set) var pinnedScreen: NSScreen
+
+    static func pickScreen() -> NSScreen {
+        NSScreen.screens.max(by: { $0.frame.maxX < $1.frame.maxX })
+            ?? NSScreen.main
+            ?? NSScreen.screens[0]
+    }
+
     /// Island top edge in screen coords - cards anchor to this.
     var onLayout: ((CGFloat) -> Void)?
 
     init(store: SessionStore, onTap: @escaping (Slot) -> Void) {
         self.store = store
+        self.pinnedScreen = RailWindow.pickScreen()
         panel = NSPanel(
             contentRect: NSRect(x: 0, y: 0, width: RailWindow.collapsedWidth, height: 96),
             styleMask: [.borderless, .nonactivatingPanel],
@@ -464,7 +479,11 @@ final class RailWindow {
             forName: NSApplication.didChangeScreenParametersNotification,
             object: nil, queue: .main
         ) { [weak self] _ in
-            Task { @MainActor [weak self] in self?.relayout() }
+            Task { @MainActor [weak self] in
+                guard let self else { return }
+                self.pinnedScreen = RailWindow.pickScreen()
+                self.relayout()
+            }
         }
         relayout()
     }
@@ -491,11 +510,13 @@ final class RailWindow {
     }
 
     private func relayout() {
-        guard let store, let screen = NSScreen.main else { return }
+        guard let store else { return }
+        let screen = pinnedScreen
         let anyVisible = store.slots.contains { $0.file != nil }
         if !anyVisible {
+            collapseAt = nil
             if store.islandExpanded { store.islandExpanded = false }
-            panel.orderOut(nil)           // the island vanishes entirely
+            if panel.isVisible { panel.orderOut(nil) }   // the island vanishes entirely
             return
         }
         let expanded = store.islandExpanded
@@ -516,20 +537,17 @@ final class RailWindow {
         y = max(y, screen.visibleFrame.minY + 8)   // keep on-screen at swarm scale
         let frame = NSRect(x: x, y: y, width: width, height: height)
         onLayout?(y + height)
-        if panel.isVisible {
-            NSAnimationContext.runAnimationGroup { ctx in
-                ctx.duration = 0.18
-                ctx.allowsImplicitAnimation = true
-                panel.animator().setFrame(frame, display: true)
-            }
-        } else {
-            panel.setFrame(frame, display: false)
-            panel.alphaValue = 0
+
+        // IDEMPOTENT: one funnel computes the desired state and applies it
+        // atomically. No NSAnimationContext/animator - the 0.18s frame tween
+        // fought SwiftUI's fixed-size layout (clipped, mangled rows) and raced
+        // with repeat relayouts. Instant geometry; SwiftUI owns the flair.
+        let visible = panel.isVisible
+        if visible && panel.frame == frame { return }
+        panel.setFrame(frame, display: visible)
+        if !visible {
+            panel.alphaValue = 1
             panel.orderFrontRegardless()
-            NSAnimationContext.runAnimationGroup { ctx in
-                ctx.duration = 0.18
-                panel.animator().alphaValue = 1
-            }
         }
     }
 
