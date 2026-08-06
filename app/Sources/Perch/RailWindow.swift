@@ -257,23 +257,33 @@ struct RailView: View {
     }
 
     var body: some View {
+        let expanded = store.islandExpanded
         let queuedIDs = Set(store.attentionQueue.map(\.id))
         let liveFiles = store.slots.filter { $0.file != nil }
+        let quiet = liveFiles.filter { !queuedIDs.contains($0.id) }
+        let w = expanded ? RailWindow.expandedWidth : RailWindow.collapsedWidth
+        // One pure function sizes BOTH this view and the panel. They can never disagree.
+        let h = RailWindow.panelHeight(
+            slotCount: store.slots.count,
+            signalCount: store.attentionQueue.count,
+            quietCount: quiet.count,
+            expanded: expanded
+        )
 
         VStack(spacing: RailWindow.eyeGap) {
-            EyesView(eyes: eyes, expanded: store.islandExpanded)
-            if store.islandExpanded {
-                expandedContent(queuedIDs: queuedIDs, liveFiles: liveFiles)
+            EyesView(eyes: eyes, expanded: expanded)
+            if expanded {
+                expandedContent(queue: store.attentionQueue, quiet: quiet)
             } else {
                 collapsedContent(queuedIDs: queuedIDs)
             }
         }
         .padding(.vertical, RailWindow.padV)
         .padding(.horizontal, RailWindow.padH)
-        .frame(maxWidth: .infinity)
-        .background(IslandShape(tipRadius: store.islandExpanded ? 16 : 8).fill(Color(white: 0.05)))
+        .frame(width: w, height: h, alignment: .top)
+        .background(IslandShape(tipRadius: expanded ? 16 : 8).fill(Color(white: 0.05)))
         .overlay(
-            IslandShape(tipRadius: store.islandExpanded ? 16 : 8)
+            IslandShape(tipRadius: expanded ? 16 : 8)
                 .stroke(Palette.confirm, lineWidth: 1.5)
                 .opacity(rimOpacity)
                 .allowsHitTesting(false)
@@ -281,7 +291,6 @@ struct RailView: View {
         .rotationEffect(.degrees(leanAngle), anchor: .center)
         .scaleEffect(y: stretchY, anchor: .center)
         .animation(.easeInOut(duration: 0.2), value: leanAngle)
-        .contentShape(Rectangle())
         .onChange(of: store.queueClearTick) { _, _ in
             // Celebration = endings only, once, <=900ms, env kill switch.
             guard festivity else { return }
@@ -310,18 +319,15 @@ struct RailView: View {
     }
 
     @ViewBuilder
-    private func expandedContent(queuedIDs: Set<String>, liveFiles: [Slot]) -> some View {
-        let queue = store.attentionQueue
+    private func expandedContent(queue: [Slot], quiet: [Slot]) -> some View {
         let signal = Array(queue.prefix(5))
         let extras = queue.count - signal.count
-        let quiet = liveFiles.filter { !queuedIDs.contains($0.id) }
-
         VStack(alignment: .leading, spacing: RailWindow.sectionGap) {
             if signal.isEmpty {
                 Text("nothing needs you")
                     .font(.system(size: 11))
                     .foregroundStyle(.white.opacity(0.5))
-                    .frame(maxWidth: .infinity)
+                    .frame(maxWidth: .infinity, alignment: .center)
                     .frame(height: RailWindow.rowH - RailWindow.sectionGap)
             } else {
                 VStack(alignment: .leading, spacing: RailWindow.sectionGap) {
@@ -334,7 +340,7 @@ struct RailView: View {
                 Text("\(extras) more waiting")
                     .font(.system(size: 10))
                     .foregroundStyle(.secondary)
-                    .frame(maxWidth: .infinity)
+                    .frame(maxWidth: .infinity, alignment: .center)
                     .frame(height: RailWindow.rosterH)
             }
             if !quiet.isEmpty {
@@ -372,10 +378,9 @@ struct RailView: View {
 
 // MARK: - Rail window (the island panel)
 
-/// The island: a notch-like capsule fused to the RIGHT screen edge, vertically
-/// centered, sized exactly to what it holds. Invisible when no agents exist
-/// (no agents -> no island -> bird flew away). Hover expands it into the
-/// signal list + quiet roster; leaving collapses it after a 250ms grace.
+/// The island: a notch-like capsule fused to the RIGHT screen edge, top
+/// anchored, growing downward on expansion. Invisible when no agents exist
+/// (no agents -> no island -> bird flew away).
 @MainActor
 final class RailWindow {
     static let collapsedWidth: CGFloat = 36
@@ -405,7 +410,7 @@ final class RailWindow {
     init(store: SessionStore, onTap: @escaping (Slot) -> Void) {
         self.store = store
         panel = NSPanel(
-            contentRect: NSRect(x: 0, y: 0, width: RailWindow.collapsedWidth, height: 60),
+            contentRect: NSRect(x: 0, y: 0, width: RailWindow.collapsedWidth, height: 96),
             styleMask: [.borderless, .nonactivatingPanel],
             backing: .buffered,
             defer: false
@@ -421,7 +426,8 @@ final class RailWindow {
         eyes.islandCenterProvider = { [weak self] in
             guard let self else { return .zero }
             let f = self.panel.frame
-            return CGPoint(x: f.minX + 18, y: f.midY)   // eye-line sits near the island's face
+            // The face sits top-right of the island (near the bezel edge).
+            return CGPoint(x: f.maxX - 18, y: f.maxY - RailWindow.padV - RailWindow.eyeH / 2)
         }
         eyes.allQuietProvider = { [weak store] in
             guard let store else { return true }
@@ -432,9 +438,10 @@ final class RailWindow {
         }
         eyes.start()
 
-        // SwiftUI .onHover tracking areas go stale when the panel resizes (the
-        // "stuck-open island" bug), so hover is polled at 15Hz instead:
-        // inside -> expand now; outside -> collapse after a 250ms grace.
+        // SwiftUI .onHover tracking areas go stale when the panel's frame
+        // animates (= the "stuck-open island" bug), so hover is polled at
+        // 15Hz instead: inside -> expand now; outside -> collapse after a
+        // 250ms grace. Deterministic.
         hoverTimer = Timer.scheduledTimer(withTimeInterval: 1.0 / 15.0, repeats: true) { [weak self] _ in
             Task { @MainActor [weak self] in self?.pollHover() }
         }
@@ -467,6 +474,7 @@ final class RailWindow {
     private func pollHover() {
         guard let store, panel.isVisible else { return }
         let loc = NSEvent.mouseLocation
+        // Small grace margin so edge wobbles don't flicker.
         let inside = panel.frame.insetBy(dx: -6, dy: -6).contains(loc)
         if inside {
             collapseAt = nil
@@ -491,11 +499,18 @@ final class RailWindow {
             return
         }
         let expanded = store.islandExpanded
+        let queuedIDs = Set(store.attentionQueue.map(\.id))
+        let quietCount = store.slots.filter { $0.file != nil && !queuedIDs.contains($0.id) }.count
         let width = expanded ? RailWindow.expandedWidth : RailWindow.collapsedWidth
-        let height = Self.measuredHeight(hosting: panel.contentView, width: width)
+        let height = Self.panelHeight(
+            slotCount: store.slots.count,
+            signalCount: store.attentionQueue.count,
+            quietCount: quietCount,
+            expanded: expanded
+        )
         // Anchor the island's TOP edge to where the centered collapsed island's
-        // top sits — expansion grows downward, the face never jumps.
-        let anchorH = Self.collapsedHeight(slotCount: store.slots.count)
+        // top sits - expansion grows downward, the face never jumps.
+        let anchorH = Self.panelHeight(slotCount: store.slots.count, signalCount: 0, quietCount: 0, expanded: false)
         let x = screen.frame.maxX - width
         var y = screen.visibleFrame.midY + anchorH / 2 - height
         y = max(y, screen.visibleFrame.minY + 8)   // keep on-screen at swarm scale
@@ -518,19 +533,22 @@ final class RailWindow {
         }
     }
 
-    /// Collapsed height is simple and known-good: eyes + fixed 24px tiles.
-    private static func collapsedHeight(slotCount n: Int) -> CGFloat {
-        padV * 2 + eyeH + eyeGap + CGFloat(n) * tileH + CGFloat(max(n - 1, 0)) * tileGap
-    }
-
-    /// Measure the actual SwiftUI content height — no hand-rolled layout math to drift.
-    private static func measuredHeight(hosting: NSView?, width: CGFloat) -> CGFloat {
-        guard let hosting else { return 60 }
-        hosting.frame.size = NSSize(width: width, height: 10_000)
-        hosting.layoutSubtreeIfNeeded()
-        let natural = hosting.fittingSize.height
-        let floor = padV * 2 + eyeH + eyeGap + tileH
-        return max(natural, floor)
+    /// Single source of truth for island height - used by BOTH the panel and
+    /// the SwiftUI view, so they can never disagree. (The fittingSize
+    /// experiment did disagree; never again.)
+    static func panelHeight(slotCount n: Int, signalCount: Int, quietCount: Int, expanded: Bool) -> CGFloat {
+        var h = padV * 2 + eyeH + eyeGap
+        if !expanded {
+            return h + CGFloat(n) * tileH + CGFloat(max(n - 1, 0)) * tileGap
+        }
+        let nSig = min(signalCount, 5)
+        h += nSig > 0
+            ? CGFloat(nSig) * (rowH - sectionGap) + CGFloat(nSig - 1) * sectionGap
+            : (rowH - sectionGap)
+        let extras = signalCount - nSig
+        if extras > 0 { h += sectionGap + rosterH }
+        if quietCount > 0 { h += sectionGap + 0.5 + sectionGap + rosterH }
+        return h
     }
 }
 
