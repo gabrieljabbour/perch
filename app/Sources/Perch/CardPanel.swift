@@ -1,0 +1,231 @@
+import AppKit
+import SwiftUI
+
+struct CardVM: Identifiable {
+    let id: String
+    let project: String
+    let summary: String
+    let cwd: String
+    let isInput: Bool   // false => read-only info card
+
+    init(slot: Slot) {
+        id = slot.id
+        project = slot.file?.project.isEmpty == false ? slot.file?.project ?? "unknown" : "unknown"
+        summary = slot.file?.summary ?? ""
+        cwd = slot.file?.cwd ?? ""
+        isInput = slot.file?.event == .needsInput && !slot.dismissed
+    }
+}
+
+/// Triage cards: appear ONLY on exceptions (med/high needs_input).
+/// Queue mode shows ≤3 cards + "N more waiting"; spotlight mode shows one tapped tile's card.
+/// The panel orders out entirely when nothing needs the human.
+@MainActor
+final class CardPanelController: ObservableObject {
+    @Published var cards: [CardVM] = []
+    @Published var overflow: Int = 0
+    @Published var spotlight: CardVM? = nil
+
+    let store: SessionStore
+    /// Island top edge (screen y). Cards stack downward from here when set.
+    var anchorTop: CGFloat?
+    /// Island hover expansion suppresses cards: one information surface at a time.
+    private var suppressed = false
+    private let panel: NSPanel
+
+    private static let panelWidth: CGFloat = 292
+    private static let cardHeight: CGFloat = 112
+
+    init(store: SessionStore) {
+        self.store = store
+        self.panel = NSPanel(
+            contentRect: NSRect(x: 0, y: 0, width: Self.panelWidth, height: 132),
+            styleMask: [.borderless, .nonactivatingPanel],
+            backing: .buffered,
+            defer: false
+        )
+        panel.level = .statusBar
+        panel.collectionBehavior = [.canJoinAllSpaces, .stationary, .ignoresCycle, .fullScreenAuxiliary]
+        panel.isOpaque = false
+        panel.backgroundColor = .clear
+        panel.hasShadow = false
+        panel.contentView = NSHostingView(rootView: CardPanelView(controller: self))
+    }
+
+    var queueCount: Int { store.attentionQueue.count }
+
+    // MARK: - Store-driven refresh
+
+    func refreshFromStore() {
+        if let spot = spotlight {
+            guard let slot = store.slots.first(where: { $0.id == spot.id }), slot.file != nil else {
+                spotlight = nil
+                refreshQueue()
+                return
+            }
+            spotlight = CardVM(slot: slot)
+            show()
+            return
+        }
+        refreshQueue()
+    }
+
+    private func refreshQueue() {
+        let q = store.attentionQueue
+        cards = Array(q.prefix(3)).map(CardVM.init(slot:))
+        overflow = max(q.count - 3, 0)
+        if cards.isEmpty { hide() } else { show() }
+    }
+
+    // MARK: - View actions
+
+    func showSpotlight(_ slot: Slot) {
+        guard slot.file != nil else { return }
+        spotlight = CardVM(slot: slot)
+        show()
+    }
+
+    func showQueue() {
+        spotlight = nil
+        refreshQueue()
+    }
+
+    func openTapped(_ vm: CardVM) {
+        // v1 stub: real iTerm2 click-to-front lands next. Log the target so the intent is testable.
+        print("[Perch] open-session project=\(vm.project) cwd=\(vm.cwd)")
+    }
+
+    func snoozeTapped(_ vm: CardVM) {
+        store.snooze(vm.id, seconds: 900)
+        if spotlight?.id == vm.id { spotlight = nil }
+        refreshFromStore()
+    }
+
+    func dismissTapped(_ vm: CardVM) {
+        if vm.isInput { store.dismiss(vm.id) }
+        if spotlight?.id == vm.id { spotlight = nil }
+        refreshFromStore()
+    }
+
+    func suppress() { suppressed = true; hide() }
+    func unsuppress() { suppressed = false; refreshFromStore() }
+
+    // MARK: - Panel geometry
+
+    private func show() {
+        guard !suppressed else { return }
+        guard let screen = NSScreen.main else { return }
+        var height: CGFloat = 20
+        if spotlight != nil {
+            height += Self.cardHeight + (queueCount > 0 ? 28 : 0)
+        } else {
+            height += CGFloat(max(cards.count, 1)) * Self.cardHeight + (overflow > 0 ? 24 : 0)
+        }
+        let x = screen.frame.maxX - RailWindow.collapsedWidth - 8 - Self.panelWidth
+        let top = anchorTop ?? (screen.frame.maxY - 64)
+        let y = top - height
+        panel.setFrame(NSRect(x: x, y: y, width: Self.panelWidth, height: height), display: false)
+        panel.orderFrontRegardless()
+    }
+
+    private func hide() {
+        panel.orderOut(nil)
+    }
+}
+
+struct CardPanelView: View {
+    @ObservedObject var controller: CardPanelController
+
+    var body: some View {
+        VStack(alignment: .leading, spacing: 8) {
+            if let spot = controller.spotlight {
+                CardView(
+                    vm: spot,
+                    onOpen: { controller.openTapped(spot) },
+                    onSnooze: spot.isInput ? { controller.snoozeTapped(spot) } : nil,
+                    onDismiss: { controller.dismissTapped(spot) }
+                )
+                .transition(.move(edge: .trailing).combined(with: .opacity))
+                if controller.queueCount > 0 {
+                    Button(action: { controller.showQueue() }) {
+                        Text("← All waiting (\(controller.queueCount))")
+                            .font(.system(size: 11))
+                            .foregroundStyle(.secondary)
+                    }
+                    .buttonStyle(.plain)
+                    .frame(maxWidth: .infinity, alignment: .center)
+                }
+            } else {
+                ForEach(controller.cards) { vm in
+                    CardView(
+                        vm: vm,
+                        onOpen: { controller.openTapped(vm) },
+                        onSnooze: { controller.snoozeTapped(vm) },
+                        onDismiss: { controller.dismissTapped(vm) }
+                    )
+                    .transition(.move(edge: .trailing).combined(with: .opacity))
+                }
+                if controller.overflow > 0 {
+                    Text("\(controller.overflow) more waiting")
+                        .font(.system(size: 10))
+                        .foregroundStyle(.secondary)
+                        .frame(maxWidth: .infinity, alignment: .center)
+                }
+            }
+            Spacer(minLength: 0)
+        }
+        .padding(10)
+        .animation(.easeOut(duration: 0.15), value: controller.spotlight?.id)
+        .animation(.easeOut(duration: 0.15), value: controller.cards.map(\.id))
+    }
+}
+
+struct CardView: View {
+    let vm: CardVM
+    let onOpen: () -> Void
+    let onSnooze: (() -> Void)?
+    let onDismiss: () -> Void
+
+    var body: some View {
+        VStack(alignment: .leading, spacing: 6) {
+            HStack(spacing: 6) {
+                Circle()
+                    .fill(vm.isInput ? Color.yellow : Color.gray)
+                    .frame(width: 8, height: 8)
+                Text(vm.project)
+                    .font(.system(size: 13, weight: .semibold))
+                    .lineLimit(1)
+                Spacer(minLength: 4)
+                if !vm.isInput {
+                    Text("read-only")
+                        .font(.system(size: 10))
+                        .foregroundStyle(.secondary)
+                }
+            }
+            Text(vm.summary.isEmpty ? "No summary." : vm.summary)
+                .font(.system(size: 12))
+                .foregroundStyle(.secondary)
+                .lineLimit(3)
+                .fixedSize(horizontal: false, vertical: true)
+                .frame(maxWidth: .infinity, alignment: .leading)
+            HStack(spacing: 12) {
+                Button("Open session", action: onOpen)
+                if let onSnooze {
+                    Button("Snooze 15m", action: onSnooze)
+                }
+                Spacer(minLength: 0)
+                Button("Dismiss", action: onDismiss)
+            }
+            .buttonStyle(.plain)
+            .font(.system(size: 11, weight: .medium))
+            .foregroundStyle(.white.opacity(0.9))
+        }
+        .padding(10)
+        .frame(width: 272, alignment: .leading)
+        .background(.ultraThinMaterial, in: RoundedRectangle(cornerRadius: 10))
+        .overlay(
+            RoundedRectangle(cornerRadius: 10)
+                .stroke(Color.white.opacity(0.12), lineWidth: 0.5)
+        )
+    }
+}

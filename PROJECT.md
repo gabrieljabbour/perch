@@ -69,7 +69,7 @@ perch/
 │   ├── install.sh           ← merges hooks into ~/.claude/settings.json (backup-first, idempotent)
 │   └── uninstall.sh         ← restores backup
 ├── shim/ase-wrap            ← `ase-wrap --project NAME -- <any cmd>` wraps ANY CLI agent
-└── app/                     ← the macOS app — EMPTY except an empty Sources/ dir. NOT BUILT YET.
+└── app/                     ← the macOS app — v1+v2 BUILT (swift build clean, demo verified).
 ```
 
 **ASE protocol (the shared contract — everything else hangs off this):**
@@ -82,9 +82,9 @@ perch/
 - Claude Code hook mapping (installer wires these into settings): `SessionStart→spawned`, `UserPromptSubmit→working` (summary=truncated prompt), `Notification→needs_input` (high priority if "permission" in message), `Stop→done`, `SessionEnd→ended`.
 - Foundation was smoke-tested: shim emits spawned→done/failed→ended correctly, registry files validated, installers tested in sandbox HOME.
 
-## 8. What to build NEXT (v1 app — fully specified, nothing left to decide)
+## 8. v1+v2 app — BUILT (Aug 6). Historical spec below, kept for reference.
 
-Two delegated builder attempts produced planning text but **no code** (context exhaustion). Recommendation: write the ~8 files directly, sequentially, in small turns. Full spec:
+v1 (section 8 spec below) and all six v2 features (DESIGN-V2.md build order) are implemented and the build is green. Original spec text:
 
 - **Location:** `/Users/GabrielJabbour/perch/app`. SwiftPM executable, `swift-tools-version:5.9`, `platforms: [.macOS(.v14)]`, target `Perch`, path `Sources/Perch`. NO Xcode project, NO storyboard. Must `swift build` clean.
 - **Files:** `main.swift`, `AppDelegate.swift`, `Models.swift`, `SessionStore.swift`, `RailWindow.swift`, `TileView.swift`, `CardPanel.swift`, plus `NOTES.md`.
@@ -125,5 +125,5 @@ Two delegated builder attempts produced planning text but **no code** (context e
 
 ---
 
-*Doc last updated: 2026-08-04. Status: foundation complete & committed; app not yet written. Next action = section 8.*
+*Doc last updated: 2026-08-06. Status: foundation + v1 app + all six v2 features built and committed. Next actions: eyes-on-glass demo pass, iTerm2 click-to-front, 'since you looked' resumption note, then roadmap §9.*
  

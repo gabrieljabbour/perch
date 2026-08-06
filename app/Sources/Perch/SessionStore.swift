@@ -1,0 +1,299 @@
+import Foundation
+import Combine
+
+/// Watches ~/.agents/sessions/*.json and maintains the fixed-position rail slots.
+/// Registry files are the source of truth (see spec/ASE.md).
+@MainActor
+final class SessionStore: ObservableObject {
+    @Published private(set) var slots: [Slot] = []
+
+    /// Heartbeat for time-derived UI (waiting arcs, rim glow). Updates every tick.
+    @Published private(set) var now = Date()
+
+    /// Island hover expansion — pure UI state (view-driven, not agent truth).
+    @Published var islandExpanded = false
+
+    /// Increments exactly once per queue-drain transition (nothing needs the human).
+    /// Drives the one-shot "queue-clear stretch". at-most-once by construction.
+    @Published private(set) var queueClearTick = 0
+    private var lastQueueCount = 0
+
+    /// Fires when a session transitions INTO needs_input (and isn't suppressed).
+    var onNeedsInput: ((Slot) -> Void)?
+    /// Fires after any accepted change (drives card refresh).
+    var onChange: (() -> Void)?
+
+    let sessionsDir: URL
+    let demo: Bool
+    private var timer: Timer?
+    private var demoTick = 0
+    /// Island-wide motion budget: at most one emphasis pulse per 2s,
+    /// and same-ish events within that window coalesce (no fanfare spam).
+    private var lastEmphasisAt = Date.distantPast
+    private var demoSessions: [DemoSession] = []
+    /// Demo-only: one pinned need gets a fixed ~8min-old ts so the waiting arc
+    /// shows (and the rim glow arrives ~2min into watching). Session is NOT
+    /// doctored to look older in any other way.
+    private var demoAgedTs: [Int: String] = [:]
+
+    init(demo: Bool = ProcessInfo.processInfo.environment["PERCH_DEMO"] == "1") {
+        self.demo = demo
+        self.sessionsDir = FileManager.default.homeDirectoryForCurrentUser
+            .appendingPathComponent(".agents/sessions", isDirectory: true)
+    }
+
+    func start() {
+        print("[Perch] started demo=\(demo) sessions-dir=\(sessionsDir.path)")
+        timer = Timer.scheduledTimer(withTimeInterval: demo ? 2.5 : 1.0, repeats: true) { [weak self] _ in
+            Task { @MainActor [weak self] in self?.tick() }
+        }
+        tick()
+    }
+
+    private func tick() {
+        now = Date()
+        if demo { demoStep() } else { scan() }
+    }
+
+    /// Live slots: have a registry file and haven't ended.
+    var liveSlots: [Slot] { slots.filter(\.isLive) }
+
+    /// One-shot transition detector: queue had entries, now it doesn't.
+    private func evaluateQueueClear() {
+        let q = attentionQueue.count
+        if lastQueueCount > 0 && q == 0 { queueClearTick += 1 }
+        lastQueueCount = q
+    }
+
+    // MARK: - Registry scanning
+
+    private func scan() {
+        guard let names = try? FileManager.default.contentsOfDirectory(atPath: sessionsDir.path) else { return }
+        var changed = false
+        for name in names.sorted() where name.hasSuffix(".json") {
+            let url = sessionsDir.appendingPathComponent(name)
+            guard let data = try? Data(contentsOf: url),
+                  let f = try? JSONDecoder().decode(SessionFile.self, from: data) else { continue }
+            if apply(f) { changed = true }
+        }
+        if pruneEnded() { changed = true }
+        evaluateQueueClear()
+        if changed { onChange?() }
+    }
+
+    // MARK: - Merge (shared by scanner and demo driver)
+
+    /// @returns true if visible state changed.
+    @discardableResult
+    func apply(_ f: SessionFile) -> Bool {
+        let now = Date()
+        if let i = slots.firstIndex(where: { $0.id == f.session }) {
+            var s = slots[i]
+            let old = s.file
+            if let old, old.event == f.event, old.ts == f.ts, old.summary == f.summary { return false }
+            if old?.event == .needsInput && f.event != .needsInput {
+                s.dismissed = false      // closing an ask resets the episode: the next ask is fresh
+                s.snoozedUntil = nil
+            }
+            if f.event == .needsInput && old?.event != .needsInput, now.timeIntervalSince(lastEmphasisAt) >= 2 {
+                s.emphasisNeedsInput = true; lastEmphasisAt = now
+            }
+            if f.event == .failed && old?.event != .failed, now.timeIntervalSince(lastEmphasisAt) >= 2 {
+                s.emphasisFailed = true; lastEmphasisAt = now
+            }
+            if f.event == .ended { s.endedAt = now } else { s.endedAt = nil }
+            s.file = f
+            slots[i] = s
+            if f.event == .needsInput && old?.event != .needsInput { maybeNotify(s) }
+            return true
+        }
+        // New session: append at the BOTTOM. Slots never reorder, never compact.
+        var s = Slot(id: f.session, file: f)
+        if f.event == .ended { s.endedAt = now }
+        if f.event == .needsInput, now.timeIntervalSince(lastEmphasisAt) >= 2 {
+            s.emphasisNeedsInput = true; lastEmphasisAt = now
+        }
+        slots.append(s)
+        if f.event == .needsInput { maybeNotify(s) }
+        return true
+    }
+
+    private func maybeNotify(_ s: Slot) {
+        guard s.file?.event == .needsInput, !s.dismissed else { return }
+        if let until = s.snoozedUntil, until > Date() { return }
+        if s.file?.attention?.priority == .low { return }            // exception-only: low never interrupts
+        if let exp = s.file?.attention?.expires, let d = ISODate.parse(exp), d < Date() { return }
+        onNeedsInput?(s)
+    }
+
+    /// 10s after a session ends, its tile fades out leaving a visible gap (never compacted).
+    @discardableResult
+    private func pruneEnded() -> Bool {
+        var changed = false
+        let now = Date()
+        for i in slots.indices where slots[i].file != nil {
+            if let endedAt = slots[i].endedAt, now.timeIntervalSince(endedAt) > 10 {
+                slots[i].file = nil
+                slots[i].endedAt = nil
+                changed = true
+            }
+        }
+        if slots.count > 64 {
+            var i = 0
+            while slots.count > 64 && i < slots.count {
+                if slots[i].file == nil { slots.remove(at: i); changed = true } else { i += 1 }
+            }
+        }
+        return changed
+    }
+
+    // MARK: - User actions
+
+    func snooze(_ id: String, seconds: TimeInterval = 900) {
+        guard let i = slots.firstIndex(where: { $0.id == id }) else { return }
+        slots[i].snoozedUntil = Date().addingTimeInterval(seconds)
+        evaluateQueueClear()
+        onChange?()
+    }
+
+    func dismiss(_ id: String) {
+        guard let i = slots.firstIndex(where: { $0.id == id }) else { return }
+        slots[i].dismissed = true
+        evaluateQueueClear()
+        onChange?()
+    }
+
+    /// Demo-only: replace a slot in place (same screen position) when a pruned
+    /// demo session respawns, so the island doesn't grow over time.
+    func respawnInSlot(oldId: String, _ f: SessionFile) {
+        if let i = slots.firstIndex(where: { $0.id == oldId }) {
+            slots[i] = Slot(id: f.session, file: f)
+        } else {
+            apply(f)
+        }
+    }
+
+    /// Called by TileView after a one-shot emphasis has played; prevents replay.
+    func consumeEmphasis(_ id: String) {
+        guard let i = slots.firstIndex(where: { $0.id == id }) else { return }
+        if slots[i].emphasisNeedsInput || slots[i].emphasisFailed {
+            slots[i].emphasisNeedsInput = false
+            slots[i].emphasisFailed = false
+        }
+    }
+
+    /// Med/high needs_input sessions waiting on the human: high first, oldest within a priority.
+    var attentionQueue: [Slot] {
+        slots.filter { s in
+            guard let f = s.file, f.event == .needsInput, !s.dismissed else { return false }
+            if let until = s.snoozedUntil, until > Date() { return false }
+            if let exp = f.attention?.expires, let d = ISODate.parse(exp), d < Date() { return false }
+            return f.attention?.priority != .low
+        }.sorted { a, b in
+            let ah = a.file?.attention?.priority == .high
+            let bh = b.file?.attention?.priority == .high
+            if ah != bh { return ah }
+            return (a.file?.ts ?? "") < (b.file?.ts ?? "")
+        }
+    }
+
+    /// Seconds the oldest currently-waiting need has been waiting (0 = nothing waiting).
+    /// Drives the waiting arc, lean, rim glow — escalation is time + queue shape, not motion.
+    var oldestWait: TimeInterval {
+        attentionQueue.compactMap { $0.file.flatMap { f in ISODate.parse(f.ts) } }
+            .map { now.timeIntervalSince($0) }.max() ?? 0
+    }
+
+    // MARK: - Demo mode (PERCH_DEMO=1): synthetic sessions exercise every state hands-free.
+
+    private struct DemoSession {
+        var id: String
+        var project: String
+        var offset: Int
+        var hold: Int = 0   // ticks to stay silent after `ended` (lets tile fade + gap show)
+    }
+
+    private static let demoProjects = ["perch-app", "aunt-site", "tax-bot", "notes-graph", "game-proto"]
+    private static let demoPattern: [SessionEvent] = [
+        .working, .working, .idle, .needsInput, .working, .blocked,
+        .working, .done, .working, .failed, .working, .done, .idle, .ended,
+    ]
+
+    private func demoStep() {
+        demoTick += 1
+        if demoTick == 1 {
+            demoSessions = SessionStore.demoProjects.enumerated().map {
+                DemoSession(id: UUID().uuidString, project: $0.element, offset: $0.offset * 2)
+            }
+            for (i, s) in demoSessions.enumerated() { emitDemo(index: i, s: s, event: .spawned) }
+            evaluateQueueClear()
+            onChange?()
+            return
+        }
+        var changed = false
+        for i in demoSessions.indices {
+            var s = demoSessions[i]
+            if s.hold > 0 {                       // silent hold after `ended`
+                s.hold -= 1
+                demoSessions[i] = s
+                continue
+            }
+            let alive = slots.contains(where: { $0.id == s.id && $0.file != nil })
+            if !alive {                           // slot was pruned: respawn INTO THE SAME SLOT
+                let oldId = s.id                  // (demo keeps the island stable; a real new
+                s.id = UUID().uuidString          //  session would still append at the bottom)
+                demoSessions[i] = s
+                respawnInSlot(oldId: oldId, freshDemoFile(index: i, session: s, event: .spawned))
+                changed = true
+                continue
+            }
+            let event = SessionStore.demoPattern[(demoTick + s.offset) % SessionStore.demoPattern.count]
+            if event == .ended { s.hold = 5 }
+            demoSessions[i] = s
+            if apply(freshDemoFile(index: i, session: s, event: event)) { changed = true }
+        }
+        if pruneEnded() { changed = true }
+        evaluateQueueClear()
+        if changed { onChange?() }
+    }
+
+    private func emitDemo(index: Int, s: DemoSession, event: SessionEvent) {
+        apply(freshDemoFile(index: index, session: s, event: event))
+    }
+
+    private func freshDemoFile(index: Int, session s: DemoSession, event: SessionEvent) -> SessionFile {
+        let summaries: [SessionEvent: String] = [
+            .spawned: "Session started",
+            .working: "Editing files in \(s.project)",
+            .idle: "Waiting for next instruction",
+            .needsInput: index % 2 == 0 ? "Approve git push to main?" : "Permission: edit package.json",
+            .blocked: "Blocked: missing API key in .env",
+            .done: "Finished current task",
+            .failed: "Build command exited 1",
+            .ended: "Session closed",
+        ]
+        // v2 demo mix: even = quick confirm (high), odd = open question (med).
+        let kind: AttentionKind = index % 2 == 0 ? .confirm : .question
+        // One pinned need (index 0 = perch-app, the "Godzilla agent") looks ~8min
+        // old so the waiting arc is visible and the rim glow shows up ~2min in.
+        var ts = ISODate.now()
+        if event == .needsInput, index == 0 {
+            if demoAgedTs[index] == nil { demoAgedTs[index] = ISODate.from(Date().addingTimeInterval(-480)) }
+            ts = demoAgedTs[index]!
+        } else {
+            demoAgedTs[index] = nil
+        }
+        return SessionFile(
+            session: s.id,
+            agent: "demo",
+            project: s.project,
+            cwd: "/Users/GabrielJabbour/dev/\(s.project)",
+            ts: ts,
+            event: event,
+            summary: summaries[event] ?? "",
+            attention: event == .needsInput
+                ? Attention(priority: index % 2 == 0 ? .high : .med, kind: kind, expires: nil)
+                : nil
+        )
+    }
+}
