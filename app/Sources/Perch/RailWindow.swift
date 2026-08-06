@@ -268,7 +268,7 @@ struct RailView: View {
         }
         .padding(.vertical, RailWindow.padV)
         .padding(.horizontal, RailWindow.padH)
-        .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .top)
+        .frame(maxWidth: .infinity)
         .background(IslandShape().fill(Color(white: 0.05)))
         .overlay(
             IslandShape()
@@ -472,7 +472,7 @@ final class RailWindow {
         }
         let expanded = store.islandExpanded
         let width = expanded ? RailWindow.expandedWidth : RailWindow.collapsedWidth
-        let height = Self.contentHeight(store: store, expanded: expanded)
+        let height = Self.measuredHeight(hosting: panel.contentView, width: width)
         let x = screen.frame.maxX - width
         let y = screen.visibleFrame.midY - height / 2
         let frame = NSRect(x: x, y: y, width: width, height: height)
@@ -494,23 +494,14 @@ final class RailWindow {
         }
     }
 
-    private static func contentHeight(store: SessionStore, expanded: Bool) -> CGFloat {
-        let base = padV * 2 + eyeH + eyeGap
-        if !expanded {
-            let n = store.slots.count
-            return base + CGFloat(n) * tileH + CGFloat(max(n - 1, 0)) * tileGap
-        }
-        let queue = store.attentionQueue
-        let nSig = min(queue.count, 5)
-        let extras = queue.count - nSig
-        let queuedIDs = Set(queue.map(\.id))
-        let quietCount = store.slots.filter { $0.file != nil && !queuedIDs.contains($0.id) }.count
-        var h = base + (nSig > 0
-            ? CGFloat(nSig) * (rowH - sectionGap) + CGFloat(nSig - 1) * sectionGap
-            : (rowH - sectionGap))
-        if extras > 0 { h += sectionGap + rosterH }
-        if quietCount > 0 { h += sectionGap + 0.5 + sectionGap + rosterH }
-        return h
+    /// Measure the actual SwiftUI content height — no hand-rolled layout math to drift.
+    private static func measuredHeight(hosting: NSView?, width: CGFloat) -> CGFloat {
+        guard let hosting else { return 60 }
+        hosting.frame.size = NSSize(width: width, height: 10_000)
+        hosting.layoutSubtreeIfNeeded()
+        let natural = hosting.fittingSize.height
+        let floor = padV * 2 + eyeH + eyeGap + tileH
+        return max(natural, floor)
     }
 }
 

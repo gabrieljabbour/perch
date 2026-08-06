@@ -43,6 +43,9 @@ final class SessionStore: ObservableObject {
     }
 
     func start() {
+        if !demo {
+            try? FileManager.default.createDirectory(at: sessionsDir, withIntermediateDirectories: true)
+        }
         print("[Perch] started demo=\(demo) sessions-dir=\(sessionsDir.path)")
         timer = Timer.scheduledTimer(withTimeInterval: demo ? 2.5 : 1.0, repeats: true) { [weak self] _ in
             Task { @MainActor [weak self] in self?.tick() }
