@@ -124,13 +124,16 @@ private struct SmileArc: Shape {
 
 struct EyesView: View {
     @ObservedObject var eyes: EyeModel
+    var expanded: Bool = false
 
     var body: some View {
         HStack(spacing: 5) {
             eye
             eye
         }
-        .frame(maxWidth: .infinity)
+        // Expanded: face hugs the screen edge (right), above the tile column.
+        .frame(maxWidth: .infinity, alignment: expanded ? .trailing : .center)
+        .padding(.trailing, expanded ? 14 : 0)
         .frame(height: RailWindow.eyeH)
     }
 
@@ -248,7 +251,6 @@ struct RailView: View {
     let onTap: (Slot) -> Void
 
     @State private var stretchY: CGFloat = 1.0
-    @State private var collapseTask: Task<Void, Never>?
 
     private var festivity: Bool {
         ProcessInfo.processInfo.environment["PERCH_FESTIVITY"] != "off"
@@ -259,7 +261,7 @@ struct RailView: View {
         let liveFiles = store.slots.filter { $0.file != nil }
 
         VStack(spacing: RailWindow.eyeGap) {
-            EyesView(eyes: eyes)
+            EyesView(eyes: eyes, expanded: store.islandExpanded)
             if store.islandExpanded {
                 expandedContent(queuedIDs: queuedIDs, liveFiles: liveFiles)
             } else {
@@ -269,9 +271,9 @@ struct RailView: View {
         .padding(.vertical, RailWindow.padV)
         .padding(.horizontal, RailWindow.padH)
         .frame(maxWidth: .infinity)
-        .background(IslandShape().fill(Color(white: 0.05)))
+        .background(IslandShape(tipRadius: store.islandExpanded ? 16 : 8).fill(Color(white: 0.05)))
         .overlay(
-            IslandShape()
+            IslandShape(tipRadius: store.islandExpanded ? 16 : 8)
                 .stroke(Palette.confirm, lineWidth: 1.5)
                 .opacity(rimOpacity)
                 .allowsHitTesting(false)
@@ -280,19 +282,6 @@ struct RailView: View {
         .scaleEffect(y: stretchY, anchor: .center)
         .animation(.easeInOut(duration: 0.2), value: leanAngle)
         .contentShape(Rectangle())
-        .onHover { inside in
-            if inside {
-                collapseTask?.cancel()
-                collapseTask = nil
-                store.islandExpanded = true
-            } else {
-                collapseTask = Task { @MainActor in
-                    try? await Task.sleep(nanoseconds: 250_000_000)
-                    guard !Task.isCancelled else { return }
-                    store.islandExpanded = false
-                }
-            }
-        }
         .onChange(of: store.queueClearTick) { _, _ in
             // Celebration = endings only, once, <=900ms, env kill switch.
             guard festivity else { return }
@@ -407,6 +396,9 @@ final class RailWindow {
     private var cancellables = Set<AnyCancellable>()
     let eyes = EyeModel()
 
+    private var hoverTimer: Timer?
+    private var collapseAt: Date?
+
     /// Island top edge in screen coords - cards anchor to this.
     var onLayout: ((CGFloat) -> Void)?
 
@@ -440,6 +432,13 @@ final class RailWindow {
         }
         eyes.start()
 
+        // SwiftUI .onHover tracking areas go stale when the panel resizes (the
+        // "stuck-open island" bug), so hover is polled at 15Hz instead:
+        // inside -> expand now; outside -> collapse after a 250ms grace.
+        hoverTimer = Timer.scheduledTimer(withTimeInterval: 1.0 / 15.0, repeats: true) { [weak self] _ in
+            Task { @MainActor [weak self] in self?.pollHover() }
+        }
+
         store.$slots
             .sink { [weak self] _ in
                 guard let self, let store = self.store else { return }
@@ -463,18 +462,43 @@ final class RailWindow {
         relayout()
     }
 
+    /// Poll-driven hover: inside -> expand immediately; outside -> collapse
+    /// after 250ms grace so the island never sticks open and never flickers.
+    private func pollHover() {
+        guard let store, panel.isVisible else { return }
+        let loc = NSEvent.mouseLocation
+        let inside = panel.frame.insetBy(dx: -6, dy: -6).contains(loc)
+        if inside {
+            collapseAt = nil
+            if !store.islandExpanded { store.islandExpanded = true }
+        } else if store.islandExpanded {
+            if collapseAt == nil { collapseAt = Date().addingTimeInterval(0.25) }
+            if let d = collapseAt, Date() >= d {
+                collapseAt = nil
+                store.islandExpanded = false
+            }
+        } else {
+            collapseAt = nil
+        }
+    }
+
     private func relayout() {
         guard let store, let screen = NSScreen.main else { return }
         let anyVisible = store.slots.contains { $0.file != nil }
         if !anyVisible {
+            if store.islandExpanded { store.islandExpanded = false }
             panel.orderOut(nil)           // the island vanishes entirely
             return
         }
         let expanded = store.islandExpanded
         let width = expanded ? RailWindow.expandedWidth : RailWindow.collapsedWidth
         let height = Self.measuredHeight(hosting: panel.contentView, width: width)
+        // Anchor the island's TOP edge to where the centered collapsed island's
+        // top sits — expansion grows downward, the face never jumps.
+        let anchorH = Self.collapsedHeight(slotCount: store.slots.count)
         let x = screen.frame.maxX - width
-        let y = screen.visibleFrame.midY - height / 2
+        var y = screen.visibleFrame.midY + anchorH / 2 - height
+        y = max(y, screen.visibleFrame.minY + 8)   // keep on-screen at swarm scale
         let frame = NSRect(x: x, y: y, width: width, height: height)
         onLayout?(y + height)
         if panel.isVisible {
@@ -492,6 +516,11 @@ final class RailWindow {
                 panel.animator().alphaValue = 1
             }
         }
+    }
+
+    /// Collapsed height is simple and known-good: eyes + fixed 24px tiles.
+    private static func collapsedHeight(slotCount n: Int) -> CGFloat {
+        padV * 2 + eyeH + eyeGap + CGFloat(n) * tileH + CGFloat(max(n - 1, 0)) * tileGap
     }
 
     /// Measure the actual SwiftUI content height — no hand-rolled layout math to drift.
