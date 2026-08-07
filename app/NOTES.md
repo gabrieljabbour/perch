@@ -158,6 +158,13 @@ right-click cannot fire by accident while hovering.
   out from under its own menu. `NSMenuDelegate` gives the open/close callbacks that
   drive `store.islandPinned`; SwiftUI's context menu gives no such signal.
   `perch-check`'s `no-pin` fails if a pin ever sticks.
+- **The menu is presented by the PANEL, not by a view**, and its target is resolved
+  with `slotUnderCursor` — the same geometry that drives hover. The first attempt put
+  a transparent `NSView` over every tile, which had to return nil from `hitTest` so
+  left-clicks and hover could still reach the SwiftUI content underneath. A view
+  invisible to hit-testing never receives the right-click either, so nothing happened
+  at all. If you ever need a click that SwiftUI does not handle, take it at the window
+  (`IslandPanel.onEvent`): unconsumed mouse events bubble there.
 
 ## Known limits (next up, in order)
 1. Focus is untested against iTerm2/tmux on this machine (Apple Terminal only so

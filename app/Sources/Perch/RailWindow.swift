@@ -338,7 +338,6 @@ struct RailView: View {
                     // The lean: the head of the queue — or whatever the cursor is on
                     // — leans 2pt out of the wall. It moves into the capsule's 6pt
                     // padding, so unlike rotating the capsule it can never clip.
-                    .overlay(SessionContextMenu(slot: slot, store: store))
                     .offset(x: (hovered || slot.id == leaning) ? -2 : 0)
                     .animation(.easeInOut(duration: 0.2), value: hovered)
                     .animation(.easeInOut(duration: 0.25), value: leaning)
@@ -372,7 +371,6 @@ struct RailView: View {
                         highlighted: store.hoveredSlotID == slot.id,
                         onTap: { onTap(slot) }
                     )
-                    .overlay(SessionContextMenu(slot: slot, store: store))
                 }
             }
             if extras > 0 {
@@ -624,12 +622,13 @@ final class RailWindow {
     init(store: SessionStore, onTap: @escaping (Slot) -> Void) {
         self.store = store
         self.pinnedScreen = RailWindow.pickScreen()
-        panel = NSPanel(
+        let islandPanel = IslandPanel(
             contentRect: NSRect(x: 0, y: 0, width: RailWindow.collapsedWidth, height: 96),
             styleMask: [.borderless, .nonactivatingPanel],
             backing: .buffered,
             defer: false
         )
+        panel = islandPanel
         panel.level = .statusBar
         panel.collectionBehavior = [.canJoinAllSpaces, .stationary, .ignoresCycle, .fullScreenAuxiliary]
         panel.isOpaque = false
@@ -642,6 +641,19 @@ final class RailWindow {
         // window, so relayout() is the only thing that can move the island.
         host.sizingOptions = []
         panel.contentView = host
+
+        islandPanel.onEvent = { [weak self] kind, location in
+            guard let self else { return }
+            if RailWindow.debugHover {
+                print("[Perch] panel event \(kind) at \(Int(location.x)),\(Int(location.y)) "
+                    + "ignoresMouse=\(self.panel.ignoresMouseEvents)")
+                fflush(stdout)
+            }
+            guard kind == .rightClick, let id = self.slotUnderCursor(location),
+                  let slot = self.store?.slots.first(where: { $0.id == id }),
+                  let store = self.store else { return }
+            SessionMenu.show(for: slot, store: store, at: location, in: self.panel)
+        }
 
         eyes.islandCenterProvider = { [weak self] in
             guard let self else { return .zero }
@@ -1093,5 +1105,31 @@ struct IslandShape: Shape {
                        control: CGPoint(x: w, y: h - f))
         p.closeSubpath()
         return p
+    }
+}
+
+// MARK: - The island panel
+
+/// Mouse events the SwiftUI content does not consume bubble up to the window, which is
+/// where right-clicks are handled.
+///
+/// The first attempt put a transparent NSView over every tile, but that view had to
+/// return nil from `hitTest` so left-clicks and hover could reach the SwiftUI content
+/// underneath — and a view that is invisible to hit-testing never receives the
+/// right-click either. Handling it at the panel and resolving the target with
+/// `slotUnderCursor` reuses the geometry that already drives hover, and needs no
+/// overlay at all.
+final class IslandPanel: NSPanel {
+    enum EventKind { case rightClick, leftClick }
+
+    var onEvent: ((EventKind, NSPoint) -> Void)?
+
+    override func rightMouseDown(with event: NSEvent) {
+        onEvent?(.rightClick, NSEvent.mouseLocation)
+    }
+
+    override func mouseDown(with event: NSEvent) {
+        onEvent?(.leftClick, NSEvent.mouseLocation)
+        super.mouseDown(with: event)
     }
 }
