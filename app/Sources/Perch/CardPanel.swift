@@ -7,9 +7,11 @@ struct CardVM: Identifiable {
     let summary: String
     let cwd: String
     let isInput: Bool   // false => read-only info card
+    let handle: Handle?
 
     init(slot: Slot) {
         id = slot.id
+        handle = slot.file?.handle
         project = slot.file?.project.isEmpty == false ? slot.file?.project ?? "unknown" : "unknown"
         summary = slot.file?.summary ?? ""
         cwd = slot.file?.cwd ?? ""
@@ -96,8 +98,9 @@ final class CardPanelController: ObservableObject {
     }
 
     func openTapped(_ vm: CardVM) {
-        // v1 stub: real iTerm2 click-to-front lands next. Log the target so the intent is testable.
-        print("[Perch] open-session project=\(vm.project) cwd=\(vm.cwd)")
+        let result = FocusEngine.focus(handle: vm.handle, cwd: vm.cwd, project: vm.project)
+        store.report(focus: FocusEngine.lastPermissionError ?? result.message)
+        FocusEngine.lastPermissionError = nil
     }
 
     func snoozeTapped(_ vm: CardVM) {

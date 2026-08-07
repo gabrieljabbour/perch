@@ -23,6 +23,23 @@ final class SessionStore: ObservableObject {
     /// island's rect is invariant while this changes.
     @Published var hoveredSlotID: String?
 
+    /// What the last click at a terminal accomplished, shown in the keel for a few
+    /// seconds. A jump affordance that silently does nothing is the trust-collapse
+    /// failure this product exists to avoid, so every outcome — including "I only
+    /// copied the path" — is said out loud.
+    @Published var focusMessage: String?
+    private var focusMessageTask: Task<Void, Never>?
+
+    func report(focus message: String) {
+        focusMessage = message
+        focusMessageTask?.cancel()
+        focusMessageTask = Task { @MainActor [weak self] in
+            try? await Task.sleep(nanoseconds: 4_000_000_000)
+            guard !Task.isCancelled else { return }
+            self?.focusMessage = nil
+        }
+    }
+
     /// Increments exactly once per queue-drain transition (nothing needs the human).
     /// Drives the one-shot "queue-clear stretch". at-most-once by construction.
     @Published private(set) var queueClearTick = 0
@@ -48,8 +65,14 @@ final class SessionStore: ObservableObject {
 
     init(demo: Bool = ProcessInfo.processInfo.environment["PERCH_DEMO"] == "1") {
         self.demo = demo
-        self.sessionsDir = FileManager.default.homeDirectoryForCurrentUser
-            .appendingPathComponent(".agents/sessions", isDirectory: true)
+        // ASE_HOME, like every emitter honours it (spec/ASE.md §6). The consumer
+        // ignoring it meant a test could point the emitters at a scratch registry and
+        // then unknowingly assert against the real one.
+        let root = ProcessInfo.processInfo.environment["ASE_HOME"].flatMap {
+            $0.isEmpty ? nil : URL(fileURLWithPath: $0)
+        } ?? FileManager.default.homeDirectoryForCurrentUser
+            .appendingPathComponent(".agents", isDirectory: true)
+        self.sessionsDir = root.appendingPathComponent("sessions", isDirectory: true)
     }
 
     /// PERCH_SCENARIO seeds a FROZEN set of sessions and then changes nothing —
@@ -114,13 +137,34 @@ final class SessionStore: ObservableObject {
 
     // MARK: - Registry scanning
 
-    /// A registry entry this old is abandoned, whatever it claims (see
-    /// spec/ASE.md §1 staleness). Harnesses die without emitting `ended`: a
-    /// killed Claude Code leaves `needs_input` in the registry forever, so the
-    /// rail accumulates ghost tiles asking for input nobody can give — and a
-    /// permanent amber rim, which is exactly the boy-who-cried-wolf failure the
-    /// design is meant to avoid. Anything staler than this is treated as ended.
-    static let abandonedAfter: TimeInterval = 6 * 3600
+    /// A registry entry this old is abandoned, whatever it claims (see spec/ASE.md
+    /// §1 staleness). Harnesses die without emitting `ended`, so a killed Claude
+    /// Code would otherwise leave `needs_input` in the registry forever: a ghost
+    /// tile asking for input nobody can give, and a permanent amber rim. Tiered,
+    /// because the cost of being wrong is not symmetric — dropping a real ask is
+    /// worse than keeping a dead `working` tile, so asks get hours and everything
+    /// else gets minutes. A live `handle.pid` overrides all of this (see liveness).
+    static let abandonedAfterAsk: TimeInterval = 6 * 3600
+    static let abandonedAfterOther: TimeInterval = 20 * 60
+
+    /// How long an ended tile stays on the rail as a dimmed stub, then as a gap,
+    /// before the slot is removed and its registry file cleaned up.
+    static let endedFadeAfter: TimeInterval = 10        // dim -> gap
+    static let gapClosesAfter: TimeInterval = 120       // gap -> slot removed
+    static let registryRetention: TimeInterval = 600    // then delete the file
+
+    /// Sessions this store has retired, keyed to the exact event `ts` it retired.
+    ///
+    /// Without this a lingering registry file RESURRECTS its slot on the very next
+    /// scan: pruneEnded() nils the tile, scan() re-reads the same file, apply()
+    /// repopulates it, forever. That loop is why the rail accumulated 17 dead tiles
+    /// for 2 open terminals — and a plain Set was not enough, because a session
+    /// retired for a DEAD PID keeps a non-ended file on disk, so it was re-synthesised
+    /// and its gap timer reset on every tick.
+    ///
+    /// Keyed by `ts` rather than a bare id so a session that genuinely comes back —
+    /// same id, newer event — is picked up again instead of being ignored forever.
+    private var retired: [String: String] = [:]
 
     private func scan() {
         guard let names = try? FileManager.default.contentsOfDirectory(atPath: sessionsDir.path) else { return }
@@ -130,10 +174,41 @@ final class SessionStore: ObservableObject {
             let url = sessionsDir.appendingPathComponent(name)
             guard let data = try? Data(contentsOf: url),
                   var f = try? JSONDecoder().decode(SessionFile.self, from: data) else { continue }
+            let age = ISODate.parse(f.ts).map { now.timeIntervalSince($0) } ?? 0
+
+            // Housekeeping the spec explicitly permits (§6): an ended session past
+            // the retention window is deleted, so it stops being rediscovered on
+            // every launch. Perch is the only consumer, and the emitter is gone.
+            if f.event == .ended, age > Self.registryRetention {
+                try? FileManager.default.removeItem(at: url)
+                retired[f.session] = f.ts
+                continue
+            }
+            // This exact event has already been dealt with, or the session ended
+            // before this app even started: not news either way.
+            if retired[f.session] == f.ts { continue }
+            if f.event == .ended, age > Self.endedFadeAfter, slots.allSatisfy({ $0.id != f.session }) {
+                retired[f.session] = f.ts
+                continue
+            }
             seen.insert(f.session)
-            if let ts = ISODate.parse(f.ts), now.timeIntervalSince(ts) > Self.abandonedAfter,
-               f.event != .ended {
-                f = f.replacingEvent(.ended, summary: "abandoned (no events for 6h)")
+
+            // Liveness beats timeouts: if the emitter told us which process owns its
+            // terminal and that process is gone, the session is over now, not in
+            // twenty minutes.
+            if f.event != .ended, f.handle?.processAlive == false {
+                f = f.replacingEvent(.ended, summary: "terminal closed")
+                // The emitter is gone, so this file will never change again: retire
+                // the event now, or every tick re-synthesises the ending and resets
+                // the tile's fade-and-close timer.
+                retired[f.session] = f.ts
+            } else if f.event != .ended {
+                let limit = (f.event == .needsInput || f.event == .blocked)
+                    ? Self.abandonedAfterAsk : Self.abandonedAfterOther
+                if age > limit {
+                    f = f.replacingEvent(.ended, summary: "abandoned (no events)")
+                    retired[f.session] = f.ts
+                }
             }
             if apply(f) { changed = true }
         }
@@ -142,7 +217,8 @@ final class SessionStore: ObservableObject {
         // a tile deleted from the registry sat on the rail until the app was
         // restarted. (Registry writes are tmp+rename per spec, so a file is
         // never transiently absent — a miss here is always a real deletion.)
-        for slot in slots where slot.file != nil && !seen.contains(slot.id) {
+        for slot in slots where slot.file != nil && !seen.contains(slot.id)
+                                && retired[slot.id] == nil {
             if let gone = slot.file?.replacingEvent(.ended, summary: "registry entry removed"),
                apply(gone) { changed = true }
         }
@@ -171,7 +247,11 @@ final class SessionStore: ObservableObject {
             if f.event == .failed && old?.event != .failed, now.timeIntervalSince(lastEmphasisAt) >= 2 {
                 s.emphasisFailed = true; lastEmphasisAt = now
             }
-            if f.event == .ended { s.endedAt = now } else { s.endedAt = nil }
+            if f.event == .ended {
+                if s.endedAt == nil { s.endedAt = now }   // first ending wins the clock
+            } else {
+                s.endedAt = nil
+            }
             s.file = f
             slots[i] = s
             if f.event == .needsInput && old?.event != .needsInput { maybeNotify(s) }
@@ -196,23 +276,38 @@ final class SessionStore: ObservableObject {
         onNeedsInput?(s)
     }
 
-    /// 10s after a session ends, its tile fades out leaving a visible gap (never compacted).
+    /// An ended session dims for `endedFadeAfter`, becomes a gap, and then the slot
+    /// itself is removed after `gapClosesAfter`.
+    ///
+    /// The gap exists so "something finished there" is visible for a moment. Keeping
+    /// it forever is how the rail grew to 17 dead tiles for 2 open terminals — and
+    /// worse, the old code nilled the tile while leaving the registry file on disk,
+    /// so the next scan() read the same `ended` file and repopulated the slot. It
+    /// flickered out and back every 10s indefinitely.
+    ///
+    /// Position discipline protects LIVE sessions: a tile's place is its identity
+    /// while it has something to say. A gap left by a session that ended two minutes
+    /// ago carries no information, so closing it is not a violation — never closing
+    /// it means the island grows all day and eventually is mostly holes.
     @discardableResult
     private func pruneEnded() -> Bool {
         var changed = false
         let now = Date()
         for i in slots.indices where slots[i].file != nil {
-            if let endedAt = slots[i].endedAt, now.timeIntervalSince(endedAt) > 10 {
-                slots[i].file = nil
-                slots[i].endedAt = nil
+            if let endedAt = slots[i].endedAt, now.timeIntervalSince(endedAt) > Self.endedFadeAfter {
+                if let ts = slots[i].file?.ts { retired[slots[i].id] = ts }
+                slots[i].file = nil          // endedAt is kept: it now times the gap
                 changed = true
             }
         }
-        if slots.count > 64 {
-            var i = 0
-            while slots.count > 64 && i < slots.count {
-                if slots[i].file == nil { slots.remove(at: i); changed = true } else { i += 1 }
-            }
+        let closable = slots.filter { s in
+            s.file == nil && (s.endedAt.map { now.timeIntervalSince($0) > Self.gapClosesAfter } ?? true)
+        }
+        if !closable.isEmpty {
+            for s in closable { retired[s.id] = s.file?.ts ?? retired[s.id] ?? "" }
+            let ids = Set(closable.map(\.id))
+            slots.removeAll { ids.contains($0.id) }
+            changed = true
         }
         return changed
     }

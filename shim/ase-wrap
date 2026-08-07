@@ -73,12 +73,17 @@ SESSION="${SESSION:-$$-$(date +%s)}"
 PARENT="${ASE_PARENT:-}"
 CWD="$(pwd)"
 CMD_DESC="$*"
+# handle (ASE v1.1): this wrapper runs as a child of the terminal, so the tty is
+# directly readable and $$ is the pid a consumer watches for "terminal closed".
+ASE_TTY="$(tty 2>/dev/null || true)"
+case "$ASE_TTY" in /dev/*) ;; *) ASE_TTY="" ;; esac
 
 emit() {  # emit <event> <summary> <priority>
   [ -n "$PY" ] || return 0
   ASE_EVENT_NAME="$1" ASE_SUMMARY="$2" ASE_PRIORITY="$3" \
   ASE_SESSION="$SESSION" ASE_PARENT="$PARENT" ASE_PROJECT="$PROJECT" \
   ASE_CWD="$CWD" ASE_SOCK="$SOCK" ASE_SESSIONS_DIR="$SESSIONS_DIR" \
+  ASE_TTY="$ASE_TTY" ASE_PID="$$" ASE_HOST="$(hostname)" \
   "$PY" - <<'PYEOF' 2>/dev/null || true
 import json, os, socket, tempfile
 from datetime import datetime, timezone
@@ -97,6 +102,33 @@ event = {
     "artifact": None,
     "attention": {"priority": os.environ.get("ASE_PRIORITY", "low"), "expires": None},
 }
+
+# Fail-open: no terminal markers and no tty means not focusable, so omit `handle`
+# rather than invent one.
+_env = os.environ
+_kind = _id = None
+if _env.get("ITERM_SESSION_ID"):
+    _raw = _env["ITERM_SESSION_ID"]
+    _kind, _id = "iterm2", (_raw.split(":", 1)[1] if ":" in _raw else _raw)
+elif _env.get("TMUX") and _env.get("TMUX_PANE"):
+    _kind, _id = "tmux", "%s:%s" % (_env["TMUX"].split(",")[0], _env["TMUX_PANE"])
+elif _env.get("WEZTERM_PANE"):
+    _kind, _id = "wezterm", _env["WEZTERM_PANE"]
+elif _env.get("KITTY_WINDOW_ID"):
+    _kind, _id = "kitty", _env["KITTY_WINDOW_ID"]
+elif _env.get("TERM_SESSION_ID"):
+    _kind, _id = "apple-terminal", _env["TERM_SESSION_ID"]
+_tty = _env.get("ASE_TTY") or None
+if _kind or _tty:
+    _h = {"kind": _kind or "tty", "host": _env.get("ASE_HOST", ""),
+          "confidence": "reported"}
+    if _id: _h["id"] = _id
+    if _tty: _h["tty"] = _tty
+    try:
+        _h["pid"] = int(_env.get("ASE_PID") or 0) or None
+    except Exception:
+        pass
+    event["handle"] = {k: v for k, v in _h.items() if v is not None}
 line = json.dumps(event) + "\n"
 
 sessions_dir = os.environ["ASE_SESSIONS_DIR"]

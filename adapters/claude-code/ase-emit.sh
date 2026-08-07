@@ -56,7 +56,8 @@ STDIN_JSON="$STDIN_JSON" \
 SOCK="$SOCK" \
 SESSIONS_DIR="$SESSIONS_DIR" \
 "$PY" - <<'PYEOF' 2>/dev/null || true
-import json, os, socket, sys, tempfile
+import json, os, socket, subprocess, sys, tempfile
+import socket as socket_mod
 from datetime import datetime, timezone
 
 hook_event = os.environ.get("HOOK_EVENT", "")
@@ -125,6 +126,83 @@ event = {
     "artifact": None,
     "attention": {"priority": priority, "expires": None},
 }
+
+# handle (ASE v1.1): where this session physically lives, so a supervisor can focus
+# it — and so it can tell the session is over when the terminal closes.
+#
+# This works because the hook process is a DESCENDANT of the harness, which inherited
+# the terminal's environment, so the terminal's own markers are readable right here.
+# Re-derived on every event, so a tab drag or a reattach self-heals.
+# Fail-open: any problem omits `handle` entirely. An absent handle is the normal
+# case and inventing one is worse than having none.
+def derive_handle():
+    env = os.environ
+    kind = ident = None
+    if env.get("ITERM_SESSION_ID"):
+        # w0t1p0:UUID — the part after the colon survives tab drags between windows,
+        # unlike the window/tab indices before it.
+        raw = env["ITERM_SESSION_ID"]
+        kind, ident = "iterm2", (raw.split(":", 1)[1] if ":" in raw else raw)
+    elif env.get("TMUX") and env.get("TMUX_PANE"):
+        socket = env["TMUX"].split(",")[0]
+        kind, ident = "tmux", "%s:%s" % (socket, env["TMUX_PANE"])
+    elif env.get("WEZTERM_PANE"):
+        kind, ident = "wezterm", env["WEZTERM_PANE"]
+    elif env.get("KITTY_WINDOW_ID"):
+        kind, ident = "kitty", env["KITTY_WINDOW_ID"]
+    elif env.get("TERM_SESSION_ID"):
+        kind, ident = "apple-terminal", env["TERM_SESSION_ID"]
+    elif env.get("TERM_PROGRAM") in ("vscode", "Cursor"):
+        # VS Code can be raised by workspace path but its terminal panel cannot be
+        # addressed, so the id is the cwd and consumers report a degraded focus.
+        kind, ident = "vscode", cwd
+
+    # The tty-owning ancestor: the topmost parent still sharing a real tty. Also the
+    # pid a consumer uses to notice the terminal has closed.
+    tty = pid = None
+    try:
+        # os.getppid(), not $PPID: bash does not export PPID, so reading it from the
+        # environment silently yielded 0 and no tty/pid was ever reported — which
+        # would have quietly disabled the consumer's liveness check.
+        cur = int(env.get("ASE_PPID") or os.getppid())
+        for _ in range(24):
+            if cur <= 1:
+                break
+            out = subprocess.run(["ps", "-o", "ppid=,tty=", "-p", str(cur)],
+                                 capture_output=True, text=True, timeout=2).stdout.split()
+            if len(out) < 2:
+                break
+            parent, dev = int(out[0]), out[1]
+            if dev in ("??", "?", "-"):
+                break
+            # macOS `ps -o tty=` prints "s004" for /dev/ttys004 (and sometimes
+            # "ttys004"); normalise both, or the device path never resolves.
+            if dev.startswith("/dev/"):
+                dev_path = dev
+            elif dev.startswith("tty") or dev.startswith("cu."):
+                dev_path = "/dev/" + dev
+            else:
+                dev_path = "/dev/tty" + dev
+            tty, pid = dev_path, cur
+            cur = parent
+    except Exception:
+        pass
+
+    if kind is None and tty is None:
+        return None                      # a launchd/ssh/VS Code task: not focusable
+    h = {"kind": kind or "tty", "host": socket_mod.gethostname(),
+         "confidence": "reported"}
+    if ident: h["id"] = ident
+    if tty: h["tty"] = tty
+    if pid: h["pid"] = pid
+    return h
+
+try:
+    _handle = derive_handle()
+except Exception:
+    _handle = None
+if _handle:
+    event["handle"] = _handle
 line = json.dumps(event) + "\n"
 
 # Channel (b): registry, atomic (tmp + rename in same dir). Always attempted.

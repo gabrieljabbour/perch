@@ -94,6 +94,43 @@ relayout's want-vs-got frame), and hold these invariants:
    remember `NSEvent.mouseLocation` is Cocoa (y-up) while `CGDisplayBounds` is
    y-down.
 
+## Click a tile, land in that terminal (Phase 1)
+
+`handle` (ASE v1.1, optional) says where a session physically lives. The Claude Code
+hook and `ase-wrap` derive it; `ase-watch` cannot and emits none. `Focus.swift` is the
+only place Perch steals focus, because the user clicked:
+
+    exact handle -> tty scan -> raise the owning app -> copy cwd to the clipboard
+
+Never a silent no-op: every rung reports what it did in the keel for 4s, including
+"I only copied the path". The first AppleScript triggers a macOS **Automation**
+prompt; error -1743 is caught and rendered as the Settings path to fix it.
+
+`handle.pid` also gives the only honest liveness signal. Sessions retire on a
+schedule now, which is what stopped the rail accumulating 17 dead tiles for two open
+terminals:
+
+| trigger | delay |
+|---|---|
+| `kill(pid, 0)` says the process is gone | immediate |
+| no events, `needs_input`/`blocked` | 6h (dropping a real ask is the worse error) |
+| no events, anything else | 20min |
+| after ending: dim | 10s |
+| then a gap | 120s, then the slot is removed |
+| the registry file itself | deleted at 10min (spec §6 allows the consumer to) |
+
+**Retirement must be keyed to the event `ts`, not the session id.** Three separate
+resurrection loops came from getting this wrong: nilling a tile while its registry
+file still existed (the next scan repopulated it), re-synthesising an ending for a
+dead-pid file every tick (which reset the fade timer forever), and the
+disappeared-file branch re-ending an already-retired session under a different
+summary. `endedAt` is also set once and never reset — the first ending owns the clock.
+
+Two host/process gotchas that silently disabled the whole liveness path:
+`$PPID` is not exported to a child process (use `os.getppid()`), macOS `ps -o tty=`
+prints `s004` for `/dev/ttys004`, and `ProcessInfo.hostName` differs from `hostname`
+in case and domain — so compare short names case-insensitively.
+
 ## Known limits (next up, in order)
 1. Open session = log stub, not real terminal focus (iTerm2 integration next).
 2. Stale detection only for `working` (idle has no freshness window).

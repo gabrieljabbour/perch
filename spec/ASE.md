@@ -1,4 +1,4 @@
- # ASE — Agent Session Events, v1
+ # ASE — Agent Session Events, v1.1
 
 A minimal protocol for AI-agent harnesses to report session lifecycle state to a
 local supervisor UI. Think of it as a tiny OpenTelemetry, scoped to one question:
@@ -56,9 +56,44 @@ Abandonment rule for consumers: emitters die without warning (a killed harness
 never sends `ended`), so an entry in ANY non-terminal state whose `ts` is older
 than the consumer's abandonment window MUST be treated as `ended`. Without this
 a single crash leaves a permanent `needs_input` in the registry, and a
-supervisor that cries wolf forever is worse than no supervisor. Perch uses 6h
-(`SessionStore.abandonedAfter`) and never writes the correction back to disk —
-the registry belongs to the emitter.
+supervisor that cries wolf forever is worse than no supervisor. Perch tiers it (`SessionStore.abandonedAfterAsk` = 6h for `needs_input`/`blocked`,
+`abandonedAfterOther` = 20min for the rest) and never writes the correction back to
+disk — the registry belongs to the emitter. See also Liveness, below, which beats
+any timeout when `handle.pid` is present.
+
+### Liveness (v1.1)
+
+`handle.pid` is the only *honest* liveness signal in the protocol. Harnesses die
+without emitting `ended` — a closed tab, a `kill`, a crash — and a consumer that
+waits for a timeout instead will show a dead session as live for as long as that
+timeout lasts. With a pid, `kill(pid, 0) == 0` answers the question directly:
+
+- alive → trust the state as reported
+- `ESRCH` → the session is **over now**; treat it as `ended` regardless of what the
+  registry file says
+- `EPERM` or no pid → **unknown**, which must never be treated as dead
+
+Consumers should still keep a timeout for handle-less sessions, but tier it: dropping
+a real `needs_input` is worse than briefly keeping a dead `working` tile, so asks
+deserve hours where everything else deserves minutes.
+
+### Focusability, per kind
+
+The honest ceiling of what "click to open that terminal" can do:
+
+| `kind` | Addressable | Ceiling |
+|---|---|---|
+| `iterm2` | window + tab + session | full, by GUID, survives tab drags |
+| `apple-terminal` | window + tab, by `tty` | full |
+| `tmux` | pane | **only if a client is attached.** A consumer must not `attach` one — that is deciding, not organising |
+| `wezterm`, `kitty` | pane/window id | best effort, falls back to `tty` |
+| `vscode` | workspace window | **window only** — the terminal panel is not addressable |
+| `tty` | the device | requires scanning the terminals a consumer knows how to ask |
+| anything with a foreign `host` | nothing | not focusable |
+
+A consumer MUST NOT present a jump affordance that silently does nothing. If it
+cannot focus, it should say what it did instead (raise the app, copy the path) —
+a supervisor that claims to navigate and doesn't is worse than one that never offered.
 
 ### Derived emitters
 
@@ -79,7 +114,7 @@ than being called by it) is still a conforming emitter, and must additionally:
 
 ---
 
-## 2. Event schema (v1)
+## 2. Event schema (v1.1)
 
 Every event is a single JSON object:
 
@@ -95,6 +130,14 @@ Every event is a single JSON object:
   "event": "spawned|working|idle|needs_input|blocked|done|failed|ended",
   "summary": "<one-line human-readable status>",
   "artifact": "<pr-url|file-path|null>",
+  "handle": {
+    "kind": "iterm2|apple-terminal|tmux|vscode|wezterm|kitty|tty",
+    "id": "<opaque, kind-specific>",
+    "tty": "<device path|null>",
+    "pid": 0,
+    "host": "<hostname>",
+    "confidence": "reported|derived"
+  },
   "attention": {
     "priority": "low|med|high",
     "expires": "<iso8601|null>"
@@ -106,7 +149,7 @@ Field rules:
 
 | Field | Rule |
 |---|---|
-| `v` | Protocol version. Integer. `1` for this spec. |
+| `v` | Wire version. Integer, still `1`. Additive optional fields (like `handle`) do NOT bump it — that would make every conforming v1.0 emitter look wrong for a field it is allowed to omit. `v` increments only on a breaking change. |
 | `session` | UUID identifying one agent session. Stable for the session's lifetime; all events in a session carry the same value. This is the correlation key. |
 | `agent` | Emitter identity, lowercase, hyphenated: `claude-code`, `amplifier`, `codex`, `ase-wrap`, etc. Consumers and derived emitters use it for ownership: never overwrite a registry file whose `agent` is not yours. |
 | `parent` | Session UUID of the spawning session, or `null` for top-level sessions. |
@@ -116,6 +159,13 @@ Field rules:
 | `event` | One of the eight lifecycle events (below). |
 | `summary` | One line, present-tense, for a human glancing at a status rail. ≤ ~80 chars. No newlines. |
 | `artifact` | Optional pointer to output: a PR URL, a diff path, a log file. `null` if none. |
+| `handle` | **Optional, added in v1.1.** Where this session physically lives, so a consumer can focus it and can tell when its terminal has closed. **Omit the whole object if not known** — an absent handle is the normal case, and inventing one is worse than having none. |
+| `handle.kind` | Required if `handle` is present; determines what `id` means. |
+| `handle.id` | `iterm2`: the session GUID (the part of `$ITERM_SESSION_ID` after the colon — it survives dragging a tab between windows, unlike the indices before it). `apple-terminal`: `$TERM_SESSION_ID`. `tmux`: `<socket>:<pane>` from `$TMUX` + `$TMUX_PANE`. `wezterm`: `$WEZTERM_PANE`. `kitty`: `$KITTY_WINDOW_ID`. `vscode`: the workspace path — note this raises the window but **cannot** select a terminal panel. `tty`: no id. |
+| `handle.tty` | The controlling terminal device. First-class rather than a fallback, because Apple Terminal exposes `tty` per tab and no session id at all, so it is the only key that works there. |
+| `handle.pid` | The tty-owning ancestor process. Consumers use it to raise the owning GUI app, and — more importantly — for **liveness**: `kill(pid, 0)`. |
+| `handle.host` | Handles are machine-local. A consumer MUST NOT attempt focus when `host` differs from its own; ssh/remote sessions are not focusable. |
+| `handle.confidence` | `reported` = the emitter ran inside that terminal. `derived` = inferred by process inspection, so one failure is reason to stop trusting it. |
 | `attention.priority` | How loudly a consumer may surface this event. See §4. |
 | `attention.expires` | After this time the event should no longer interrupt the user. `null` = no expiry. |
 

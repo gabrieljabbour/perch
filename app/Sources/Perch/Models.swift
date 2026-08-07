@@ -37,6 +37,62 @@ struct Attention: Codable {
     }
 }
 
+/// Where a session physically lives, so a click can focus it (ASE v1.1, optional).
+///
+/// Every field is optional and decoding NEVER throws: a malformed handle must mean
+/// "no handle", not a dropped session. An absent handle is the normal case — most
+/// emitters cannot know, and inventing one is worse than having none.
+struct Handle: Codable {
+    enum Kind: String, Codable {
+        case iterm2, tmux, vscode, wezterm, kitty, tty
+        case appleTerminal = "apple-terminal"
+    }
+
+    var kind: Kind?
+    var id: String?
+    var tty: String?
+    var pid: Int?
+    var host: String?
+    /// `reported` = the emitter ran inside that terminal. `derived` = inferred by
+    /// process inspection, so one failure is reason to stop trusting it.
+    var confidence: String?
+
+    init(from decoder: Decoder) throws {
+        guard let c = try? decoder.container(keyedBy: CodingKeys.self) else { return }
+        kind = try? c.decodeIfPresent(Kind.self, forKey: .kind)
+        id = try? c.decodeIfPresent(String.self, forKey: .id)
+        tty = try? c.decodeIfPresent(String.self, forKey: .tty)
+        pid = try? c.decodeIfPresent(Int.self, forKey: .pid)
+        host = try? c.decodeIfPresent(String.self, forKey: .host)
+        confidence = try? c.decodeIfPresent(String.self, forKey: .confidence)
+    }
+
+    /// Handles are machine-local; a session on another host is not focusable.
+    ///
+    /// Compared on the short name, case-insensitively: emitters use `hostname` while
+    /// ProcessInfo reports the Bonjour form, and they differ in case and domain often
+    /// enough that a literal `==` silently disabled every liveness check.
+    var isLocal: Bool {
+        guard let host, !host.isEmpty else { return true }
+        func short(_ s: String) -> String {
+            (s.split(separator: ".").first.map(String.init) ?? s).lowercased()
+        }
+        return short(host) == short(ProcessInfo.processInfo.hostName)
+    }
+
+    /// Is the process that owns this terminal still alive?
+    ///
+    /// This is the only *honest* liveness signal Perch has. Harnesses die without
+    /// emitting `ended` — a closed tab, a kill, a crash — and until now that left
+    /// the tile on the rail until a timeout expired. `kill(pid, 0)` answers the
+    /// question directly. nil = unknown, which must never be treated as dead.
+    var processAlive: Bool? {
+        guard let pid, pid > 0, isLocal else { return nil }
+        if kill(pid_t(pid), 0) == 0 { return true }
+        return errno == ESRCH ? false : nil      // EPERM = alive but not ours
+    }
+}
+
 /// One registry file (~/.agents/sessions/<session>.json) = latest state of one session.
 struct SessionFile: Codable {
     var v: Int = 1
@@ -50,6 +106,8 @@ struct SessionFile: Codable {
     var summary: String = ""
     var artifact: String? = nil
     var attention: Attention? = nil
+    /// ASE v1.1, optional. Absent for every v1.0 emitter, and that is fine.
+    var handle: Handle? = nil
 
     /// Same session, re-stated as a different event. Used by the consumer-side
     /// staleness rule (SessionStore.abandonedAfter) to retire entries whose

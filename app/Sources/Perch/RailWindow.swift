@@ -430,7 +430,13 @@ private struct KeelView: View {
 
     var body: some View {
         VStack(alignment: .leading, spacing: 1) {
-            if let slot = hovered, let f = slot.file {
+            if let msg = store.focusMessage {
+                // A click's outcome outranks hover detail for a few seconds: it is
+                // the answer to something the user just did.
+                Text(msg)
+                    .lineLimit(2)
+                    .foregroundStyle(.white.opacity(0.72))
+            } else if let slot = hovered, let f = slot.file {
                 Text(detailLine1(f))
                     .lineLimit(1)
                     .truncationMode(.head)      // keep the leaf of the path visible
