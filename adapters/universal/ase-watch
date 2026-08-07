@@ -1,0 +1,589 @@
+#!/usr/bin/python3
+"""ase-watch — teach Perch to see every AI terminal session, not just Claude Code.
+
+Most harnesses have no hook system, but nearly all of them keep an append-only
+transcript on disk. This watcher tails those transcripts and derives ASE v1
+events from them (see spec/ASE.md), so a harness needs to know nothing about
+Perch to show up on the rail.
+
+Supported today:
+
+  amplifier    ~/.amplifier/projects/*/sessions/<uuid>/events.jsonl
+  codex        ~/.codex/sessions/**/rollout-*.jsonl
+  claude-code  ~/.claude/projects/*/*.jsonl        (opt-in: --include claude-code)
+
+Claude Code is OFF by default because its hooks adapter is strictly better —
+hooks fire on the Notification event, which is the only reliable source of
+`needs_input`, the one state allowed to interrupt you. A transcript tail can
+tell that a turn ENDED; it cannot tell that the agent is waiting on a
+permission prompt. Run the hooks adapter for Claude Code and this watcher for
+everything else, and nothing is double-counted.
+
+Adding a harness is one subclass and one entry in HARNESSES.
+
+Design rules, inherited from the emitters (spec/ASE.md §"Design constraints"):
+
+  - Fail-open. A harness whose format changed, a corrupt line, a vanished file:
+    log at most once and keep going. Never crash the loop, never break a
+    harness, never write a partial registry file.
+  - Never clobber another emitter. A registry file whose `agent` is not the one
+    we derived belongs to somebody else (probably a real hook). Leave it alone.
+  - Bounded work per cycle. Transcripts reach tens of MB; only the tail is read,
+    and only for files whose mtime moved.
+
+Usage:
+  ase-watch                      # follow forever, 2s cadence
+  ase-watch --once               # single pass (cron / testing)
+  ase-watch --window 1800        # treat a transcript idle >30min as dead
+  ase-watch --include claude-code
+  ase-watch --dry-run --verbose  # show what it WOULD write
+
+Interpreter note: the shebang is the absolute /usr/bin/python3 on purpose. A
+`python3` on PATH can be a 0-byte stub that exits 0 while producing nothing
+(this machine has one); the absolute Apple python3 is always real.
+"""
+
+import argparse
+import glob
+import json
+import os
+import re
+import socket
+import sys
+import tempfile
+import time
+from datetime import datetime, timezone
+
+ASE_HOME = os.environ.get("ASE_HOME", os.path.expanduser("~/.agents"))
+SESSIONS_DIR = os.path.join(ASE_HOME, "sessions")
+SOCK_PATH = os.path.join(ASE_HOME, "events.sock")
+STATE_PATH = os.path.join(ASE_HOME, ".ase-watch-state.json")
+
+TAIL_BYTES = 128 * 1024
+HEAD_BYTES = 16 * 1024
+UUID_RE = re.compile(r"^[0-9a-fA-F]{8}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-"
+                     r"[0-9a-fA-F]{4}-[0-9a-fA-F]{12}$")
+
+VALID_EVENTS = {"spawned", "working", "idle", "needs_input",
+                "blocked", "done", "failed", "ended"}
+
+
+# ---------------------------------------------------------------- utilities
+
+def now_iso():
+    return datetime.now(timezone.utc).isoformat(timespec="seconds").replace("+00:00", "Z")
+
+
+def oneline(text, limit=80):
+    """One line, no newlines, <=limit chars — the rail shows exactly this."""
+    text = " ".join(str(text or "").split())
+    return text[: limit - 1] + "…" if len(text) > limit else text
+
+
+def read_tail(path, nbytes=TAIL_BYTES):
+    """Last nbytes of a file as complete lines (a partial first line is dropped)."""
+    try:
+        size = os.path.getsize(path)
+        with open(path, "rb") as f:
+            if size > nbytes:
+                f.seek(size - nbytes)
+                chunk = f.read()
+                nl = chunk.find(b"\n")
+                chunk = chunk[nl + 1:] if nl != -1 else b""
+            else:
+                chunk = f.read()
+    except OSError:
+        return []
+    return chunk.decode("utf-8", "replace").splitlines()
+
+
+def read_head(path, nbytes=HEAD_BYTES):
+    try:
+        with open(path, "rb") as f:
+            chunk = f.read(nbytes)
+    except OSError:
+        return []
+    return chunk.decode("utf-8", "replace").splitlines()
+
+
+def jsonl(lines):
+    for line in lines:
+        line = line.strip()
+        if not line:
+            continue
+        try:
+            yield json.loads(line)
+        except Exception:
+            continue          # a torn last line mid-write is normal, not an error
+
+
+def decode_project_dir(name):
+    """Amplifier/Claude encode a cwd as a dir name: -Users-me-code -> /Users/me/code."""
+    if not name.startswith("-"):
+        return name
+    return "/" + name[1:].replace("-", "/")
+
+
+class Obs:
+    """One observation: everything needed to build an ASE event."""
+
+    __slots__ = ("session", "agent", "project", "cwd", "event", "summary",
+                 "priority", "parent", "mtime")
+
+    def __init__(self, session, agent, event, summary, project="", cwd="",
+                 priority="low", parent=None, mtime=0.0):
+        self.session = session
+        self.agent = agent
+        self.event = event
+        self.summary = summary
+        self.project = project
+        self.cwd = cwd
+        self.priority = priority
+        self.parent = parent
+        self.mtime = mtime
+
+    def fingerprint(self):
+        """What counts as 'changed' and therefore worth re-emitting."""
+        return (self.event, self.summary)
+
+
+# ---------------------------------------------------------------- harnesses
+
+class Harness:
+    name = "?"
+    agent = "?"
+
+    def discover(self):
+        """-> list of transcript paths that could hold a live session."""
+        raise NotImplementedError
+
+    def observe(self, path):
+        """-> Obs, or None if this transcript yields nothing usable."""
+        raise NotImplementedError
+
+    # Per-path memo for facts that live at the head of a file and never change.
+    def __init__(self):
+        self._head_cache = {}
+
+
+class Amplifier(Harness):
+    name = "amplifier"
+    agent = "amplifier"
+
+    # events.jsonl -> ASE. Anything unlisted is ignored, which is what keeps
+    # this robust: amplifier emits ~20 event types and only these are states.
+    MAP = {
+        "session:start": "spawned",
+        "session:resume": "spawned",
+        "prompt:submit": "working",
+        "execution:start": "working",
+        "tool:pre": "working",
+        "llm:request": "working",
+        "provider:request": "working",
+        "execution:end": "idle",
+        "prompt:complete": "idle",
+        "orchestrator:complete": "idle",
+        "session:end": "ended",
+    }
+
+    def discover(self):
+        pat = os.path.expanduser("~/.amplifier/projects/*/sessions/*/events.jsonl")
+        out = []
+        for p in glob.glob(pat):
+            # Subagent/self sessions live in dirs like `0000...-abc_self`; only
+            # real top-level sessions (plain uuid dirs) belong on the rail.
+            if UUID_RE.match(os.path.basename(os.path.dirname(p))):
+                out.append(p)
+        return out
+
+    def _meta(self, path):
+        if path in self._head_cache:
+            return self._head_cache[path]
+        sdir = os.path.dirname(path)
+        session = os.path.basename(sdir)
+        cwd = ""
+        try:
+            with open(os.path.join(sdir, "metadata.json"), errors="replace") as f:
+                md = json.load(f)
+            cwd = md.get("working_dir") or ""
+            session = md.get("session_id") or session
+        except Exception:
+            proj_dir = os.path.basename(os.path.dirname(os.path.dirname(sdir)))
+            cwd = decode_project_dir(proj_dir)
+        meta = (session, cwd)
+        self._head_cache[path] = meta
+        return meta
+
+    def observe(self, path):
+        session, cwd = self._meta(path)
+        state, summary = None, ""
+        for rec in jsonl(read_tail(path)):
+            mapped = self.MAP.get(rec.get("event"))
+            if mapped is None:
+                continue
+            state = mapped
+            data = rec.get("data") if isinstance(rec.get("data"), dict) else {}
+            if rec.get("event") in ("prompt:submit", "execution:start"):
+                summary = oneline(data.get("prompt")) or "working"
+            elif rec.get("event") == "tool:pre":
+                tool = data.get("tool_name") or "tool"
+                ti = data.get("tool_input") if isinstance(data.get("tool_input"), dict) else {}
+                detail = ti.get("command") or ti.get("file_path") or ti.get("agent") or ""
+                summary = oneline(f"{tool}: {detail}" if detail else f"running {tool}")
+            elif mapped == "idle":
+                summary = "turn complete, awaiting input"
+            elif mapped == "ended":
+                summary = "session ended"
+            elif mapped == "spawned" and not summary:
+                summary = "session started"
+        if state is None:
+            return None
+        return Obs(session=session, agent=self.agent, event=state,
+                   summary=summary or state, project=os.path.basename(cwd.rstrip("/")),
+                   cwd=cwd, priority="low")
+
+
+class Codex(Harness):
+    name = "codex"
+    agent = "codex"
+
+    # payload.type -> ASE. Approval requests are the real needs_input signal;
+    # they are listed even though a given install may never emit them.
+    MAP = {
+        "task_started": "working",
+        "task_complete": "idle",
+        "turn_aborted": "idle",
+        "exec_approval_request": "needs_input",
+        "apply_patch_approval_request": "needs_input",
+        "error": "failed",
+        "stream_error": "blocked",
+    }
+
+    def discover(self):
+        pat = os.path.expanduser("~/.codex/sessions/**/rollout-*.jsonl")
+        return glob.glob(pat, recursive=True)
+
+    def _meta(self, path):
+        if path in self._head_cache:
+            return self._head_cache[path]
+        session, cwd = "", ""
+        for rec in jsonl(read_head(path)):
+            if rec.get("type") == "session_meta":
+                p = rec.get("payload") if isinstance(rec.get("payload"), dict) else {}
+                session = p.get("session_id") or p.get("id") or ""
+                cwd = p.get("cwd") or ""
+                break
+        if not session:
+            # Fall back to the uuid embedded in the filename.
+            m = re.search(r"rollout-[\dT:-]*-([0-9a-f-]{36})\.jsonl$", os.path.basename(path))
+            session = m.group(1) if m else ""
+        meta = (session, cwd)
+        self._head_cache[path] = meta
+        return meta
+
+    def observe(self, path):
+        session, cwd = self._meta(path)
+        if not session:
+            return None
+        state, summary = None, ""
+        for rec in jsonl(read_tail(path)):
+            p = rec.get("payload") if isinstance(rec.get("payload"), dict) else {}
+            ptype = p.get("type")
+            if ptype == "agent_message":
+                summary = oneline(p.get("message")) or summary
+                continue
+            if ptype == "user_message" and not summary:
+                summary = oneline(p.get("message"))
+                continue
+            mapped = self.MAP.get(ptype)
+            if mapped is None:
+                continue
+            state = mapped
+            if ptype == "task_complete":
+                summary = oneline(p.get("last_agent_message")) or "turn complete, awaiting input"
+            elif ptype == "turn_aborted":
+                summary = oneline("turn aborted (%s)" % (p.get("reason") or "interrupted"))
+            elif mapped == "needs_input":
+                summary = oneline(p.get("message") or p.get("command") or "needs your approval")
+            elif mapped in ("failed", "blocked"):
+                summary = oneline(p.get("message") or mapped)
+        if state is None:
+            state, summary = "spawned", summary or "session started"
+        priority = "high" if state == "needs_input" else "low"
+        return Obs(session=session, agent=self.agent, event=state,
+                   summary=summary or state, project=os.path.basename(cwd.rstrip("/")),
+                   cwd=cwd, priority=priority)
+
+
+class ClaudeCode(Harness):
+    """Opt-in fallback for machines without the hooks adapter installed.
+
+    Reads the transcript rather than the hook stream, so it can see turns start
+    and stop but NOT permission prompts. Prefer adapters/claude-code/install.sh.
+    """
+
+    name = "claude-code"
+    agent = "claude-code"
+
+    def discover(self):
+        return glob.glob(os.path.expanduser("~/.claude/projects/*/*.jsonl"))
+
+    def observe(self, path):
+        session = os.path.splitext(os.path.basename(path))[0]
+        cwd, state, summary = "", None, ""
+        for rec in jsonl(read_tail(path)):
+            cwd = rec.get("cwd") or cwd
+            role = rec.get("type") or rec.get("role")
+            if role == "user":
+                state = "working"
+                msg = rec.get("message") if isinstance(rec.get("message"), dict) else {}
+                content = msg.get("content")
+                if isinstance(content, str):
+                    summary = oneline(content)
+                elif isinstance(content, list):
+                    for blk in content:
+                        if isinstance(blk, dict) and blk.get("type") == "text":
+                            summary = oneline(blk.get("text"))
+                            break
+            elif role == "assistant":
+                state = "idle"
+                summary = summary or "turn complete, awaiting input"
+        if state is None:
+            return None
+        return Obs(session=session, agent=self.agent, event=state,
+                   summary=summary or state, project=os.path.basename(cwd.rstrip("/")),
+                   cwd=cwd, priority="low")
+
+
+HARNESSES = [Amplifier, Codex, ClaudeCode]
+DEFAULT_ENABLED = {"amplifier", "codex"}      # claude-code: hooks own it
+
+
+# ---------------------------------------------------------------- emission
+
+class Emitter:
+    def __init__(self, dry_run=False, verbose=False):
+        self.dry_run = dry_run
+        self.verbose = verbose
+        self.state = self._load_state()
+
+    def _load_state(self):
+        try:
+            with open(STATE_PATH, errors="replace") as f:
+                st = json.load(f)
+            return st if isinstance(st, dict) else {}
+        except Exception:
+            return {}
+
+    def _save_state(self):
+        if self.dry_run:
+            return
+        try:
+            os.makedirs(ASE_HOME, exist_ok=True)
+            fd, tmp = tempfile.mkstemp(dir=ASE_HOME, prefix=".ase-watch-")
+            with os.fdopen(fd, "w") as f:
+                json.dump(self.state, f)
+            os.replace(tmp, STATE_PATH)
+        except Exception:
+            pass
+
+    def owns(self, session, agent):
+        """False if a registry file for this session belongs to another emitter."""
+        path = os.path.join(SESSIONS_DIR, "%s.json" % session)
+        if not os.path.exists(path):
+            return True
+        try:
+            with open(path, errors="replace") as f:
+                existing = json.loads(f.read() or "{}")
+        except Exception:
+            return True
+        other = existing.get("agent")
+        return not other or other == agent
+
+    def emit(self, obs):
+        safe = "".join(c for c in obs.session if c.isalnum() or c in "-_")
+        if not safe:
+            return False
+        if not self.owns(safe, obs.agent):
+            if self.verbose:
+                print("skip %s (owned by another emitter)" % safe[:8], file=sys.stderr)
+            return False
+        if obs.event not in VALID_EVENTS:
+            return False
+
+        event = {
+            "v": 1,
+            "session": safe,
+            "agent": obs.agent,
+            "parent": obs.parent,
+            "project": obs.project or obs.agent,
+            "cwd": obs.cwd,
+            "ts": now_iso(),
+            "event": obs.event,
+            "summary": oneline(obs.summary),
+            "artifact": None,
+            "attention": {"priority": obs.priority, "expires": None},
+        }
+        line = json.dumps(event) + "\n"
+
+        if self.verbose or self.dry_run:
+            print("%-11s %-12s %-8s %s" % (obs.agent, safe[:12], obs.event,
+                                           event["summary"]))
+        if self.dry_run:
+            return True
+
+        # (b) registry — atomic, always attempted.
+        try:
+            os.makedirs(SESSIONS_DIR, exist_ok=True)
+            fd, tmp = tempfile.mkstemp(dir=SESSIONS_DIR, prefix=".tmp-")
+            with os.fdopen(fd, "w") as f:
+                f.write(line)
+            os.replace(tmp, os.path.join(SESSIONS_DIR, "%s.json" % safe))
+        except Exception:
+            return False
+
+        # (a) live socket — best effort, only if a listener exists.
+        try:
+            if os.path.exists(SOCK_PATH):
+                conn = socket.socket(socket.AF_UNIX, socket.SOCK_STREAM)
+                conn.settimeout(1.0)
+                conn.connect(SOCK_PATH)
+                conn.sendall(line.encode())
+                conn.close()
+        except Exception:
+            pass
+        return True
+
+
+# ---------------------------------------------------------------- main loop
+
+def cycle(harnesses, emitter, window, cap, verbose=False):
+    """One pass: observe every live transcript, emit what changed, retire the dead."""
+    cutoff = time.time() - window
+    live = []
+
+    for h in harnesses:
+        try:
+            paths = h.discover()
+        except Exception as exc:
+            if verbose:
+                print("discover failed for %s: %s" % (h.name, exc), file=sys.stderr)
+            continue
+        for path in paths:
+            try:
+                mtime = os.path.getmtime(path)
+            except OSError:
+                continue
+            if mtime < cutoff:
+                continue                      # idle too long to be a live session
+            try:
+                obs = h.observe(path)
+            except Exception as exc:
+                if verbose:
+                    print("observe failed for %s: %s" % (path, exc), file=sys.stderr)
+                continue
+            if obs is None or not obs.session:
+                continue
+            obs.mtime = mtime
+            live.append(obs)
+
+    # Busiest first, then cap: a rail with 40 tiles is not a rail. What got
+    # dropped is logged rather than silently truncated.
+    live.sort(key=lambda o: o.mtime, reverse=True)
+    if len(live) > cap:
+        if verbose:
+            print("capping %d live sessions to %d (oldest %d hidden)"
+                  % (len(live), cap, len(live) - cap), file=sys.stderr)
+        live = live[:cap]
+
+    seen_now = set()
+    for obs in live:
+        seen_now.add(obs.session)
+        prev = emitter.state.get(obs.session)
+        fp = list(obs.fingerprint())
+        if prev and prev.get("fp") == fp:
+            continue                          # nothing changed; stay quiet
+        if not prev:
+            if obs.event == "ended":
+                # Recently-touched but already over. Record it so we never
+                # revisit, and show nothing: a tile that appears only to
+                # disappear is noise, and the rail's whole promise is that
+                # motion means something.
+                emitter.state[obs.session] = {"fp": fp, "agent": obs.agent,
+                                              "last": time.time()}
+                continue
+            # First sighting: spawned first so the tile animates in, then the
+            # real state (unless the real state already IS spawned).
+            spawn = Obs(session=obs.session, agent=obs.agent, event="spawned",
+                        summary="session started", project=obs.project, cwd=obs.cwd)
+            if obs.event != "spawned":
+                emitter.emit(spawn)
+        if emitter.emit(obs):
+            emitter.state[obs.session] = {"fp": fp, "agent": obs.agent,
+                                          "last": time.time()}
+
+    # Retire: sessions we were tracking that have gone quiet past the window.
+    for session in list(emitter.state.keys()):
+        if session in seen_now:
+            continue
+        rec = emitter.state.get(session) or {}
+        if rec.get("fp", [None])[0] != "ended":
+            emitter.emit(Obs(session=session, agent=rec.get("agent", "unknown"),
+                             event="ended", summary="session idle, closed by watcher"))
+        emitter.state.pop(session, None)
+
+    emitter._save_state()
+    return len(live)
+
+
+def main():
+    ap = argparse.ArgumentParser(
+        description="Derive ASE events from AI-harness transcripts (see spec/ASE.md).")
+    ap.add_argument("--once", action="store_true", help="single pass, then exit")
+    ap.add_argument("--interval", type=float, default=2.0, help="seconds between passes")
+    ap.add_argument("--window", type=float, default=900,
+                    help="a transcript idle longer than this is a dead session")
+    ap.add_argument("--max", type=int, default=12, dest="cap",
+                    help="most live sessions to surface at once")
+    ap.add_argument("--include", action="append", default=[], metavar="HARNESS")
+    ap.add_argument("--exclude", action="append", default=[], metavar="HARNESS")
+    ap.add_argument("--list", action="store_true", help="list harnesses and exit")
+    ap.add_argument("--dry-run", action="store_true", help="print, do not write")
+    ap.add_argument("--verbose", "-v", action="store_true")
+    args = ap.parse_args()
+
+    if args.list:
+        for cls in HARNESSES:
+            mark = "on " if cls.name in DEFAULT_ENABLED else "off"
+            print("%s  %-12s %s" % (mark, cls.name, cls.__doc__ or ""))
+        return 0
+
+    enabled = set(DEFAULT_ENABLED) | set(args.include)
+    enabled -= set(args.exclude)
+    harnesses = [cls() for cls in HARNESSES if cls.name in enabled]
+    if not harnesses:
+        print("ase-watch: no harnesses enabled", file=sys.stderr)
+        return 2
+
+    emitter = Emitter(dry_run=args.dry_run, verbose=args.verbose)
+    if args.verbose:
+        print("watching: %s  (window=%.0fs cap=%d)"
+              % (", ".join(h.name for h in harnesses), args.window, args.cap),
+              file=sys.stderr)
+
+    while True:
+        try:
+            n = cycle(harnesses, emitter, args.window, args.cap, args.verbose)
+            if args.verbose:
+                print("-- %d live" % n, file=sys.stderr)
+        except KeyboardInterrupt:
+            return 0
+        except Exception as exc:                # the loop outlives any one bug
+            print("ase-watch: cycle error: %s" % exc, file=sys.stderr)
+        if args.once:
+            return 0
+        time.sleep(args.interval)
+
+
+if __name__ == "__main__":
+    sys.exit(main())

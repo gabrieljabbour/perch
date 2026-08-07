@@ -68,9 +68,30 @@ perch/
 │   ├── ase-emit.sh          ← hook stdin JSON -> ASE event translator
 │   ├── install.sh           ← merges hooks into ~/.claude/settings.json (backup-first, idempotent)
 │   └── uninstall.sh         ← restores backup
+├── adapters/universal/
+│   ├── ase-watch            ← tails ANY harness's transcripts -> ASE (amplifier, codex, …)
+│   ├── install.sh           ← LaunchAgent com.perch.ase-watch (no harness config touched)
+│   └── uninstall.sh
 ├── shim/ase-wrap            ← `ase-wrap --project NAME -- <any cmd>` wraps ANY CLI agent
 └── app/                     ← the macOS app — v1+v2 BUILT (swift build clean, demo verified).
 ```
+
+**Three sensing strategies, descending fidelity.** Perch is only as good as the
+states it can see, and almost no harness has hooks:
+
+| Strategy | Covers | Sees `needs_input`? |
+|---|---|---|
+| Hooks (`adapters/claude-code`) | Claude Code | **Yes** — the `Notification` hook |
+| Transcript tail (`adapters/universal/ase-watch`) | amplifier, codex, (claude-code opt-in) | No — turn start/stop only, plus codex approval events if the install emits them |
+| Wrap (`shim/ase-wrap`) | any command | No — start/exit only |
+
+They compose safely: `ase-watch` never overwrites a registry file whose `agent`
+differs from what it derived, and skips Claude Code by default so hooks stay
+authoritative. Adding a harness = one `Harness` subclass + one `HARNESSES` entry.
+
+Deliberately NOT used: Codex's `notify` config slot. It supports one command and
+on this machine it is already held by Codex Computer Use; taking it would break
+that. Transcript tailing needs no harness cooperation at all.
 
 **ASE protocol (the shared contract — everything else hangs off this):**
 - Stateless emitters send newline-delimited JSON to unix socket `~/.agents/events.sock` (best-effort) AND always atomically write latest state to registry file `~/.agents/sessions/<session-uuid>.json` (tmp+rename). **Registry files are the source of truth for consumers; rehydration = scan the directory.**

@@ -52,6 +52,31 @@ heartbeat interval (default assumption: 60s for `working`, none required for
 others), the consumer should display the state as **stale**, never silently
 trust it.
 
+Abandonment rule for consumers: emitters die without warning (a killed harness
+never sends `ended`), so an entry in ANY non-terminal state whose `ts` is older
+than the consumer's abandonment window MUST be treated as `ended`. Without this
+a single crash leaves a permanent `needs_input` in the registry, and a
+supervisor that cries wolf forever is worse than no supervisor. Perch uses 6h
+(`SessionStore.abandonedAfter`) and never writes the correction back to disk —
+the registry belongs to the emitter.
+
+### Derived emitters
+
+An emitter that *infers* state by reading a harness's own transcript (rather
+than being called by it) is still a conforming emitter, and must additionally:
+
+- **Respect ownership.** Never write a registry file whose existing `agent`
+  differs from its own — that file belongs to a better-informed emitter.
+- **Be honest about fidelity.** A transcript reveals that a turn ended; it does
+  not reveal that the agent is blocked on a permission prompt. Do not synthesize
+  `needs_input` from the absence of activity: `idle` is the correct, non-alarming
+  state for "waiting at a prompt", and mislabeling it burns the one event a user
+  is allowed to be interrupted for.
+- **Bound its own footprint.** Cap concurrently reported sessions and say what
+  was dropped; a rail with forty tiles is not a rail.
+
+`adapters/universal/ase-watch` is the reference implementation.
+
 ---
 
 ## 2. Event schema (v1)
@@ -83,7 +108,7 @@ Field rules:
 |---|---|
 | `v` | Protocol version. Integer. `1` for this spec. |
 | `session` | UUID identifying one agent session. Stable for the session's lifetime; all events in a session carry the same value. This is the correlation key. |
-| `agent` | Emitter identity, lowercase, hyphenated: `claude-code`, `amp`, `ase-wrap`, etc. |
+| `agent` | Emitter identity, lowercase, hyphenated: `claude-code`, `amplifier`, `codex`, `ase-wrap`, etc. Consumers and derived emitters use it for ownership: never overwrite a registry file whose `agent` is not yours. |
 | `parent` | Session UUID of the spawning session, or `null` for top-level sessions. |
 | `project` | Human-meaningful project name or path. Whatever groups well in a UI. |
 | `cwd` | Working directory of the agent, if known; empty string otherwise. |
