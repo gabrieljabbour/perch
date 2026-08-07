@@ -1,8 +1,8 @@
 # Perch backlog — future work
 
 Everything the user has asked for beyond what is built, captured 2026-08-06/07 in
-their own framing, ordered roughly by how much each unlocks. **Nothing here is
-started.**
+their own framing, ordered roughly by how much each unlocks. Items struck through are
+done; see the build order in the session notes and `docs/DESIGN-EXPANDED.md`.
 
 Before picking anything up:
 
@@ -53,8 +53,12 @@ asymmetric slack was introduced to close. Expect to update `top-pinned` to a
 Recommendation: grow up and down **symmetrically from the vertical centre**, so the
 face stays put in the middle of the display rather than the top edge staying put.
 
-### 1.2 The eyes snap during the animation (bug)
-Confirmed by the user; the bezel edge was fixed, the eyes were not.
+### 1.2 ~~The eyes snap during the animation~~ FIXED 2026-08-07
+Fixed as a side effect of pinning the tile column: eyes and tiles no longer differ
+between states, so they were hoisted out of the crossfade into single instances —
+candidate fix 1 below, which also removed a latent bug where two TileViews per slot
+both ran the one-shot emphasis and the invisible copy could eat the pulse. The
+original diagnosis, which was correct:
 
 Cause is almost certainly this: the collapsed and expanded subtrees are rendered
 *simultaneously* and crossfaded (`body(expanded:)` in `RailView`), and `EyesView`
