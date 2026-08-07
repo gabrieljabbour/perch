@@ -1,0 +1,200 @@
+#!/usr/bin/python3
+"""perch-bezel — optical check: is the island welded to the bezel, mid-animation?
+
+`perch-check` asserts geometry the app REPORTS, and only at rest. It cannot catch
+"the border pulls off the bezel for a second and snaps back", because during the
+transition the panel frame is correct and the drift lives inside SwiftUI's own
+layout, unreported by anything.
+
+So look at pixels. Strobe the screen during a hover transition and measure one
+narrow column at the screen's right edge: the island is near-black (white 0.05),
+the desktop behind it is not. If the column is bright at any point, the capsule
+detached from the bezel — the exact defect, measured as a number, no image
+support required.
+
+The animation is ~180ms and `screencapture` takes ~200ms per invocation, so
+frames cannot be sampled in a burst. Instead each delay gets its OWN hover cycle:
+park the cursor, move it in, wait exactly d, fire the shutter. Repeated across
+delays this strobes the whole curve.
+
+Calibration is automatic and per-machine: a strip over the island while collapsed
+gives "dark", a strip of desktop 400pt to its left gives "light", and the
+threshold is the midpoint. No hard-coded colours, works on any wallpaper.
+
+Usage:
+  perch-bezel                       # default scenario
+  perch-bezel --scenario needs_input,working,idle
+  perch-bezel --delays 0.03,0.09,0.15
+"""
+
+import argparse
+import ctypes
+import ctypes.util
+import os
+import struct
+import subprocess
+import sys
+import tempfile
+import time
+
+REPO = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
+BINARY = os.path.join(REPO, "app", ".build", "debug", "Perch")
+STRIP_W = 6          # a column just inside the bezel
+STRIP_H = 90         # tall enough to cross several tiles
+
+cg = ctypes.cdll.LoadLibrary(ctypes.util.find_library("CoreGraphics"))
+
+
+class CGPoint(ctypes.Structure):
+    _fields_ = [("x", ctypes.c_double), ("y", ctypes.c_double)]
+
+
+class CGSize(ctypes.Structure):
+    _fields_ = [("width", ctypes.c_double), ("height", ctypes.c_double)]
+
+
+class CGRect(ctypes.Structure):
+    _fields_ = [("origin", CGPoint), ("size", CGSize)]
+
+
+cg.CGDisplayBounds.restype = CGRect
+cg.CGDisplayBounds.argtypes = [ctypes.c_uint32]
+cg.CGWarpMouseCursorPosition.argtypes = [CGPoint]
+
+
+def displays():
+    count = ctypes.c_uint32()
+    ids = (ctypes.c_uint32 * 16)()
+    cg.CGGetActiveDisplayList(16, ids, ctypes.byref(count))
+    return [cg.CGDisplayBounds(ids[i]) for i in range(count.value)]
+
+
+def warp(x, y):
+    cg.CGAssociateMouseAndMouseCursorPosition(True)
+    cg.CGWarpMouseCursorPosition(CGPoint(x, y))
+
+
+def host_display():
+    """The island pins to the rightmost display (RailWindow.pickScreen)."""
+    return max(displays(), key=lambda b: b.origin.x + b.size.width)
+
+
+def mean_luma(x, y, w, h):
+    """Average brightness of a screen region, 0-255.
+
+    PNG needs zlib+unfiltering to decode by hand, so `sips` converts to BMP,
+    which is uncompressed rows of BGR — parseable with struct alone. Keeps this
+    tool dependency-free on a stock macOS python3.
+    """
+    with tempfile.TemporaryDirectory() as tmp:
+        png = os.path.join(tmp, "s.png")
+        bmp = os.path.join(tmp, "s.bmp")
+        r = subprocess.run(["screencapture", "-x", "-R%d,%d,%d,%d" % (x, y, w, h), png],
+                           capture_output=True)
+        if r.returncode != 0 or not os.path.exists(png):
+            return None
+        subprocess.run(["sips", "-s", "format", "bmp", png, "--out", bmp],
+                       capture_output=True)
+        if not os.path.exists(bmp):
+            return None
+        data = open(bmp, "rb").read()
+        if len(data) < 54 or data[:2] != b"BM":
+            return None
+        offset, = struct.unpack_from("<I", data, 10)
+        width, height = struct.unpack_from("<ii", data, 18)
+        bpp, = struct.unpack_from("<H", data, 28)
+        if bpp not in (24, 32):
+            return None
+        step = bpp // 8
+        row_bytes = ((width * step) + 3) & ~3
+        total, count = 0, 0
+        for row in range(abs(height)):
+            base = offset + row * row_bytes
+            for col in range(width):
+                p = base + col * step
+                if p + 2 >= len(data):
+                    continue
+                b, g, r_ = data[p], data[p + 1], data[p + 2]
+                total += (r_ * 299 + g * 587 + b * 114) // 1000
+                count += 1
+        return total / count if count else None
+
+
+def main():
+    ap = argparse.ArgumentParser(description=__doc__.split("\n")[0])
+    ap.add_argument("--scenario", default="needs_input,working,working,idle,working")
+    ap.add_argument("--delays", default="0.02,0.05,0.08,0.11,0.14,0.18,0.25")
+    args = ap.parse_args()
+    delays = [float(d) for d in args.delays.split(",")]
+
+    if not os.path.exists(BINARY):
+        print("error: build app/ first", file=sys.stderr)
+        return 2
+
+    subprocess.run(["pkill", "-f", ".build/debug/Perch"], capture_output=True)
+    time.sleep(0.8)
+    env = dict(os.environ, PERCH_SCENARIO=args.scenario)
+    proc = subprocess.Popen([BINARY], env=env,
+                            stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
+    try:
+        d = host_display()
+        # The island's vertical centre, and a column just inside the bezel.
+        cx = int(d.origin.x + d.size.width - STRIP_W)
+        cy = int(d.origin.y + d.size.height / 2 - STRIP_H / 2)
+        away = (min(displays(), key=lambda b: b.origin.x).origin.x + 80,
+                min(displays(), key=lambda b: b.origin.x).origin.y + 80)
+        island = (d.origin.x + d.size.width - 10, d.origin.y + d.size.height / 2)
+
+        warp(*away)
+        time.sleep(2.0)
+
+        dark = mean_luma(cx, cy, STRIP_W, STRIP_H)                 # island, collapsed
+        # Reference for "no island here": the SAME bezel column, well above the
+        # island. Sampling 400pt inboard instead picked up whatever window happened
+        # to be open there and produced a uselessly strict threshold.
+        light = mean_luma(cx, int(d.origin.y + 60), STRIP_W, STRIP_H)
+        if dark is None or light is None:
+            print("error: could not read the screen (screen-recording permission?)",
+                  file=sys.stderr)
+            return 2
+        threshold = (dark + light) / 2
+        print("calibration: island=%.0f desktop=%.0f -> threshold=%.0f"
+              % (dark, light, threshold))
+        if light - dark < 20:
+            print("warning: island and desktop are too similar here; move a window "
+                  "behind the island or change wallpaper for a reliable check")
+
+        print("\n  delay   luma  verdict")
+        failures = 0
+        for delay in delays:
+            warp(*away)
+            time.sleep(1.2)                     # fully collapsed and settled
+            warp(*island)
+            time.sleep(delay)
+            luma = mean_luma(cx, cy, STRIP_W, STRIP_H)
+            ok = luma is not None and luma <= threshold
+            if not ok:
+                failures += 1
+            print("  %5.0fms %5.0f  %s" % (delay * 1000, luma if luma else -1,
+                                           "flush" if ok else "DETACHED"))
+
+        warp(*away)
+        time.sleep(1.0)
+        rest = mean_luma(cx, cy, STRIP_W, STRIP_H)
+        print("  at rest %5.0f  %s" % (rest, "flush" if rest <= threshold else "DETACHED"))
+        if rest > threshold:
+            failures += 1
+
+        print("\n%d of %d samples showed the island off the bezel"
+              % (failures, len(delays) + 1))
+        return 1 if failures else 0
+    finally:
+        proc.terminate()
+        try:
+            proc.wait(timeout=3)
+        except Exception:
+            proc.kill()
+
+
+if __name__ == "__main__":
+    sys.exit(main())

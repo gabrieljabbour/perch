@@ -1,0 +1,389 @@
+#!/usr/bin/python3
+"""perch-check — a UI feedback loop that needs no eyes.
+
+Perch's correctness lives in pixels, and every layout bug it has shipped was
+invisible in the source and obvious on screen. This turns "does it look right"
+into assertions a machine can fail on, so a change can be gated the way a unit
+test gates logic.
+
+How it works: launch the app with a FROZEN scenario (PERCH_SCENARIO) and a
+geometry probe (PERCH_PROBE), drive the real cursor with CoreGraphics, then
+assert invariants over what the app reports it actually did.
+
+What it catches — every bug this file has actually had:
+
+  flush        the island's right edge is ON the bezel (edgeGap == 0)
+  onscreen     the panel never leaves the display
+  no-clip      the DRAWN island (after lean + stretch) stays inside its window;
+               positive overflow == visibly sliced corners
+  want==got    the frame we set is the frame we kept, i.e. nothing else (hello,
+               NSHostingView) is resizing the window behind our back
+  grow-only    expanding never shrinks the island, in either axis
+  top-pinned   the island's top edge does not move when it expands
+  stable       parking the cursor produces ONE layout, not an oscillation
+               (the 4Hz expand/collapse flapping would have failed here)
+  hover        the cursor going in expands and coming out collapses
+
+Usage:
+  perch-check                     # all scenarios
+  perch-check --scenario needs_input,working,idle
+  perch-check --keep              # leave the app running afterwards
+  perch-check --verbose           # dump every probe record
+
+Exit code is 0 only if every check passed, so it drops straight into a script.
+Interpreter is absolute /usr/bin/python3 on purpose (a `python3` on PATH here is
+a stub that exits 0 while producing nothing).
+"""
+
+import argparse
+import ctypes
+import ctypes.util
+import json
+import os
+import subprocess
+import sys
+import time
+
+REPO = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
+BINARY = os.path.join(REPO, "app", ".build", "debug", "Perch")
+PROBE = "/tmp/perch-probe.jsonl"
+
+# Slot layouts worth checking. The interesting axis is WHERE the waiting tile
+# sits: the lean is ±4° for off-centre needs and 0 dead centre, and the clipping
+# bug only ever showed with an off-centre need — which is exactly why eyeballing
+# missed it for days.
+SCENARIOS = [
+    ("single", "needs_input"),
+    ("need-top", "needs_input,working,working,idle,working"),
+    ("need-centre", "working,working,needs_input,working,working"),
+    ("need-bottom", "working,idle,working,working,needs_input"),
+    ("all-quiet", "working,working,idle"),
+    ("swarm", "needs_input,working,idle,working,needs_input,blocked,working,done,idle,working,failed,working"),
+    ("many-waiting", "needs_input,needs_input,needs_input,needs_input,needs_input,needs_input,working,idle"),
+    ("quiet-fleet", "working,working,ended,idle"),
+]
+
+cg = ctypes.cdll.LoadLibrary(ctypes.util.find_library("CoreGraphics"))
+
+
+class CGPoint(ctypes.Structure):
+    _fields_ = [("x", ctypes.c_double), ("y", ctypes.c_double)]
+
+
+class CGSize(ctypes.Structure):
+    _fields_ = [("width", ctypes.c_double), ("height", ctypes.c_double)]
+
+
+class CGRect(ctypes.Structure):
+    _fields_ = [("origin", CGPoint), ("size", CGSize)]
+
+
+cg.CGDisplayBounds.restype = CGRect
+cg.CGDisplayBounds.argtypes = [ctypes.c_uint32]
+cg.CGWarpMouseCursorPosition.argtypes = [CGPoint]
+
+
+def displays():
+    count = ctypes.c_uint32()
+    ids = (ctypes.c_uint32 * 16)()
+    cg.CGGetActiveDisplayList(16, ids, ctypes.byref(count))
+    return [cg.CGDisplayBounds(ids[i]) for i in range(count.value)]
+
+
+def warp(x, y):
+    """Move the real cursor. Hover is a physical fact; simulate it physically."""
+    cg.CGAssociateMouseAndMouseCursorPosition(True)
+    cg.CGWarpMouseCursorPosition(CGPoint(x, y))
+
+
+def main_display_height():
+    for b in displays():
+        if b.origin.x == 0 and b.origin.y == 0:
+            return b.size.height
+    return displays()[0].size.height
+
+
+def cocoa_to_cg_y(y):
+    """The probe speaks Cocoa (origin bottom-left of the main display); warping
+    speaks CoreGraphics (origin top-left). Mixing them silently aims the cursor at
+    the wrong row, so the conversion lives in one named place."""
+    return main_display_height() - y
+
+
+def island_cursor_target():
+    """A point on the rightmost display's right edge, vertically centred —
+    i.e. wherever the island is, without needing to ask the app."""
+    d = max(displays(), key=lambda b: b.origin.x + b.size.width)
+    return (d.origin.x + d.size.width - 10, d.origin.y + d.size.height / 2)
+
+
+def away_cursor_target():
+    d = min(displays(), key=lambda b: b.origin.x)
+    return (d.origin.x + 80, d.origin.y + 80)
+
+
+class Result:
+    def __init__(self):
+        self.rows = []
+
+    def check(self, scenario, name, ok, detail=""):
+        self.rows.append((scenario, name, bool(ok), detail))
+        return ok
+
+    def note(self, scenario, name, detail):
+        """Something worth saying that is not a verdict — e.g. the display
+        arrangement changed mid-run, which legitimately re-pins the island."""
+        self.rows.append((scenario, name, True, "(note) " + detail))
+
+    @property
+    def failures(self):
+        return [r for r in self.rows if not r[2]]
+
+    def report(self):
+        width = max(len(r[0]) for r in self.rows) if self.rows else 8
+        current = None
+        for scenario, name, ok, detail in self.rows:
+            if scenario != current:
+                current = scenario
+                print("\n%s" % scenario)
+            print("  %s %-11s %s" % ("PASS" if ok else "FAIL", name, detail))
+        print("\n%d checks, %d failed" % (len(self.rows), len(self.failures)))
+        return 0 if not self.failures else 1
+
+
+def screen_key(record):
+    s = record["screen"]
+    return (round(s["x"]), round(s["y"]), round(s["w"]), round(s["h"]))
+
+
+def same_screen(records, key):
+    """Geometry is only comparable within one display.
+
+    An external display waking up re-pins the island (by design), and comparing
+    a frame from before the hop with one from after invents failures that aren't
+    real. Learned by watching this checker report a 747pt 'drift' that was
+    actually the island correctly moving to a monitor that had just woken.
+    """
+    return [r for r in records if screen_key(r) == key]
+
+
+def read_probe(path):
+    out = []
+    try:
+        with open(path, errors="replace") as f:
+            for line in f:
+                line = line.strip()
+                if line:
+                    try:
+                        out.append(json.loads(line))
+                    except Exception:
+                        pass
+    except OSError:
+        pass
+    return out
+
+
+def run_scenario(name, spec, res, verbose=False, keep=False):
+    subprocess.run(["pkill", "-f", ".build/debug/Perch"],
+                   capture_output=True)
+    time.sleep(0.8)
+    if os.path.exists(PROBE):
+        os.unlink(PROBE)
+    open(PROBE, "w").close()
+
+    env = dict(os.environ, PERCH_SCENARIO=spec, PERCH_PROBE=PROBE)
+    proc = subprocess.Popen([BINARY], env=env,
+                            stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
+    try:
+        warp(*away_cursor_target())
+        time.sleep(2.0)                          # settle, collapsed
+
+        collapsed = [r for r in read_probe(PROBE) if r["kind"] == "relayout"]
+        if not collapsed:
+            res.check(name, "launched", False, "no probe records — app failed to lay out")
+            return
+        c = collapsed[-1]
+        screen = screen_key(c)
+        if len(set(screen_key(r) for r in collapsed)) > 1:
+            res.note(name, "display", "arrangement changed mid-run; comparing on %s only"
+                     % (screen,))
+
+        res.check(name, "flush", abs(c["edgeGap"]) < 0.5,
+                  "island edgeGap=%.1fpt (want 0)" % c["edgeGap"])
+        res.check(name, "onscreen",
+                  c["panel"]["x"] >= c["screen"]["x"] and
+                  c["panel"]["y"] >= c["screen"]["y"] - 0.5 and
+                  c["panel"]["y"] + c["panel"]["h"] <= c["screen"]["y"] + c["screen"]["h"] + 0.5,
+                  "panel=(%.0f,%.0f %.0fx%.0f) screen=(%.0f,%.0f %.0fx%.0f)" % (
+                      c["panel"]["x"], c["panel"]["y"], c["panel"]["w"], c["panel"]["h"],
+                      c["screen"]["x"], c["screen"]["y"], c["screen"]["w"], c["screen"]["h"]))
+        worst = max(c["overflow"].items(), key=lambda kv: kv[1])
+        res.check(name, "no-clip", worst[1] <= 0.5,
+                  "worst edge %s=%+.1fpt (>0 means sliced)" % (worst[0], worst[1]))
+        res.check(name, "want==got",
+                  abs(c["wantX"] - c["panel"]["x"]) < 0.5 and
+                  abs(c["wantW"] - c["panel"]["w"]) < 0.5,
+                  "want %.0fx%.0f@%.0f got %.0fx%.0f@%.0f" % (
+                      c["wantW"], c["wantH"], c["wantX"],
+                      c["panel"]["w"], c["panel"]["h"], c["panel"]["x"]))
+
+        # --- hover in -------------------------------------------------------
+        mark = len(read_probe(PROBE))
+        warp(*island_cursor_target())
+        time.sleep(2.0)
+        after = read_probe(PROBE)[mark:]
+        hovers = [r for r in after if r["kind"] == "hover"]
+        expanded_records = [r for r in same_screen(after, screen)
+                            if r["kind"] == "relayout" and r["expanded"]]
+        res.check(name, "hover-in", any(r.get("inside") for r in hovers) and expanded_records,
+                  "%d hover events, %d expanded layouts" % (len(hovers), len(expanded_records)))
+
+        if expanded_records:
+            e = expanded_records[-1]
+            res.check(name, "grow-only",
+                      e["island"]["w"] >= c["island"]["w"] - 0.5 and
+                      e["island"]["h"] >= c["island"]["h"] - 0.5,
+                      "island %.0fx%.0f -> %.0fx%.0f" % (
+                          c["island"]["w"], c["island"]["h"],
+                          e["island"]["w"], e["island"]["h"]))
+            top_c = c["islandRect"]["y"] + c["islandRect"]["h"]
+            top_e = e["islandRect"]["y"] + e["islandRect"]["h"]
+            res.check(name, "top-pinned", abs(top_c - top_e) <= 12.5,
+                      "top %.0f -> %.0f (drift %.1fpt)" % (top_c, top_e, top_e - top_c))
+            res.check(name, "flush-exp", abs(e["edgeGap"]) < 0.5,
+                      "island edgeGap=%.1fpt while expanded" % e["edgeGap"])
+            worst_e = max(e["overflow"].items(), key=lambda kv: kv[1])
+            res.check(name, "no-clip-exp", worst_e[1] <= 0.5,
+                      "worst edge %s=%+.1fpt" % (worst_e[0], worst_e[1]))
+
+            # The user's ask #2: hovering must visibly extend the island DOWNWARD,
+            # not just leftward. Asserted on the island, not the panel, because
+            # the panel carries transparent slack that would mask a failure.
+            grew = e["island"]["h"] - c["island"]["h"]
+            res.check(name, "grow-down", grew >= 37.5,
+                      "island grew %.0fpt taller (want >= 38, one real keel)" % grew)
+
+            # The design the animation rests on: the panel is a two-valued step
+            # function, so no intermediate frame can ever be off-bezel or
+            # off-screen. If someone later "improves" this into a real frame
+            # tween, this check is what fails.
+            sizes = set((round(r["panel"]["w"]), round(r["panel"]["h"]))
+                        for r in same_screen(after, screen) if r["kind"] == "relayout")
+            res.check(name, "static-panel", len(sizes) == 1,
+                      "%d panel sizes; hover must NOT resize the window - a moving "
+                      "coordinate space slides the island off the bezel %s"
+                      % (len(sizes), sorted(sizes)))
+
+            # The whole promise of the pinned strip: the tile column is identical
+            # in both states, so a session's position never moves. Expanding used
+            # to hide the tiles and substitute position-free chips.
+            res.check(name, "tiles-present-exp",
+                      abs(c["tileColumn"]["x"] - e["tileColumn"]["x"]) < 0.5 and
+                      abs(c["tileColumn"]["w"] - e["tileColumn"]["w"]) < 0.5 and
+                      abs((c["tileColumn"]["y"] + c["tileColumn"]["h"]) -
+                          (e["tileColumn"]["y"] + e["tileColumn"]["h"])) < 0.5,
+                      "column x=%.0f w=%.0f top=%.0f -> x=%.0f w=%.0f top=%.0f"
+                      % (c["tileColumn"]["x"], c["tileColumn"]["w"],
+                         c["tileColumn"]["y"] + c["tileColumn"]["h"],
+                         e["tileColumn"]["x"], e["tileColumn"]["w"],
+                         e["tileColumn"]["y"] + e["tileColumn"]["h"]))
+
+            # Hover detail must not resize the island. This is the guard on the most
+            # dangerous variable in the design (hoveredSlotID): every layout bug in
+            # this project was a value that shouldn't affect layout affecting it.
+            mark2 = len(read_probe(PROBE))
+            right = e["islandRect"]["x"] + e["islandRect"]["w"]
+            top = e["islandRect"]["y"] + e["islandRect"]["h"]
+            # Tile centres: below padV + eyeH + eyeGap (=32), then 30pt pitch.
+            sweeps = max(1, min(3, c["slots"]))
+            for i in range(sweeps):
+                warp(right - 18, cocoa_to_cg_y(top - 44 - i * 30))
+                time.sleep(0.45)
+            hov = [r for r in read_probe(PROBE)[mark:] if r["kind"] == "hover-target"]
+            targets = set(r.get("hoveredSlotID") for r in hov
+                          if r.get("hoveredSlotID"))
+            island_sizes = set((round(r["islandRect"]["w"]), round(r["islandRect"]["h"]))
+                               for r in read_probe(PROBE)[mark:]
+                               if "islandRect" in r and r["expanded"])
+            # A one-agent fleet can only ever report one hovered session.
+            want = min(2, c["slots"])
+            res.check(name, "hover-row-static",
+                      len(targets) >= want and len(island_sizes) == 1,
+                      "%d/%d sessions hovered, %d island size(s) %s"
+                      % (len(targets), want, len(island_sizes), sorted(island_sizes)))
+
+            # Oscillation: with the cursor parked, geometry must converge.
+            frames = set((round(r["panel"]["x"]), round(r["panel"]["y"]),
+                          round(r["panel"]["w"]), round(r["panel"]["h"]))
+                         for r in same_screen(after, screen) if r["kind"] == "relayout")
+            res.check(name, "stable", len(frames) <= 2,
+                      "%d distinct frames while the cursor sat still" % len(frames))
+
+        # --- hover out ------------------------------------------------------
+        mark = len(read_probe(PROBE))
+        warp(*away_cursor_target())
+        time.sleep(2.0)
+        after_out = read_probe(PROBE)[mark:]
+        collapsed_again = [r for r in same_screen(after_out, screen)
+                           if r["kind"] == "relayout" and not r["expanded"]]
+        res.check(name, "hover-out", bool(collapsed_again),
+                  "%d collapse layouts after leaving" % len(collapsed_again))
+
+        # The deferred shrink really fired. A panel stuck at the expanded rect is
+        # invisible (it is transparent) and its only symptom is a silently
+        # over-wide hover trigger — so it gets an explicit check, not trust.
+        last = [r for r in same_screen(read_probe(PROBE), screen)
+                if r["kind"] == "relayout"]
+        if last:
+            res.check(name, "collapse-settle",
+                      abs(last[-1]["island"]["w"] - c["island"]["w"]) < 0.5,
+                      "final island w=%.0f (collapsed=%.0f)"
+                      % (last[-1]["island"]["w"], c["island"]["w"]))
+            tail = read_probe(PROBE)
+            res.check(name, "hover-clears",
+                      not (tail[-1].get("hoveredSlotID") if tail else None),
+                      "last record hoveredSlotID=%s"
+                      % (tail[-1].get("hoveredSlotID") if tail else "n/a"))
+            res.check(name, "no-reexpand",
+                      not any(r["expanded"] for r in
+                              [x for x in same_screen(after_out, screen)
+                               if x["kind"] == "relayout"][1:]),
+                      "no re-expansion with the cursor parked away")
+
+        if verbose:
+            for r in read_probe(PROBE):
+                print("    " + json.dumps(r, sort_keys=True))
+    finally:
+        if not keep:
+            proc.terminate()
+            try:
+                proc.wait(timeout=3)
+            except Exception:
+                proc.kill()
+
+
+def main():
+    ap = argparse.ArgumentParser(description=__doc__.split("\n")[0])
+    ap.add_argument("--scenario", help="run one ad-hoc scenario spec")
+    ap.add_argument("--keep", action="store_true", help="leave the app running")
+    ap.add_argument("--verbose", "-v", action="store_true")
+    args = ap.parse_args()
+
+    if not os.path.exists(BINARY):
+        print("error: %s missing — run `swift build` in app/ first" % BINARY,
+              file=sys.stderr)
+        return 2
+
+    todo = [("ad-hoc", args.scenario)] if args.scenario else SCENARIOS
+    res = Result()
+    for name, spec in todo:
+        run_scenario(name, spec, res, verbose=args.verbose, keep=args.keep)
+    code = res.report()
+    if code:
+        print("\nFailing checks describe the DRAWN result, not the source. "
+              "Re-run with PERCH_DEBUG=1 for the running commentary.")
+    return code
+
+
+if __name__ == "__main__":
+    sys.exit(main())
