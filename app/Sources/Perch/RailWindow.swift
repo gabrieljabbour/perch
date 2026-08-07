@@ -124,16 +124,14 @@ private struct SmileArc: Shape {
 
 struct EyesView: View {
     @ObservedObject var eyes: EyeModel
-    var expanded: Bool = false
 
+    /// One instance, one position, in both island states — see RailView.strip.
     var body: some View {
         HStack(spacing: 5) {
             eye
             eye
         }
-        // Expanded: face hugs the screen edge (right), above the tile column.
-        .frame(maxWidth: .infinity, alignment: expanded ? .trailing : .center)
-        .padding(.trailing, expanded ? 14 : 0)
+        .frame(maxWidth: .infinity)
         .frame(height: RailWindow.eyeH)
     }
 
@@ -170,6 +168,7 @@ struct EyesView: View {
 private struct SignalRow: View {
     let slot: Slot
     let now: Date
+    var highlighted: Bool = false
     let onTap: () -> Void
 
     var body: some View {
@@ -195,14 +194,22 @@ private struct SignalRow: View {
                             .font(.system(size: 10).monospacedDigit())
                             .foregroundStyle(.secondary)
                     }
+                    // Two lines: the extra height the expansion now grows into
+                    // is spent showing more of the actual question.
                     Text(f.summary.isEmpty ? "needs you" : f.summary)
                         .font(.system(size: 11))
                         .foregroundStyle(.white.opacity(0.72))
-                        .lineLimit(1)
+                        .lineLimit(2)
+                        .fixedSize(horizontal: false, vertical: true)
                 }
             }
         }
-        .frame(height: RailWindow.rowH - RailWindow.sectionGap)
+        .frame(height: RailWindow.expandedRowH - RailWindow.sectionGap, alignment: .top)
+        .padding(.horizontal, 4)
+        .background(
+            RoundedRectangle(cornerRadius: 6)
+                .fill(Color.white.opacity(highlighted ? 0.06 : 0))
+        )
         .contentShape(Rectangle())
         .onTapGesture(perform: onTap)
     }
@@ -213,33 +220,6 @@ private struct SignalRow: View {
         if s < 60 { return "<1m" }
         if s < 3600 { return "\(Int(s / 60))m" }
         return "\(Int(s / 3600))h\(Int(s.truncatingRemainder(dividingBy: 3600) / 60))m"
-    }
-}
-
-/// Quiet roster: everyone NOT waiting on you, compressed to mini chips.
-/// Signal never averages; only quiet states compress.
-private struct QuietRosterView: View {
-    let quiet: [Slot]
-
-    var body: some View {
-        let shown = Array(quiet.prefix(14))
-        HStack(spacing: 4) {
-            ForEach(shown) { slot in
-                if let f = slot.file {
-                    RoundedRectangle(cornerRadius: 3)
-                        .fill(TileView.color(for: f))
-                        .frame(width: 12, height: 12)
-                        .opacity(f.event == .ended ? 0.5 : (slot.isStaleWorking ? 0.45 : 0.85))
-                }
-            }
-            if quiet.count > shown.count {
-                Text("+\(quiet.count - shown.count)")
-                    .font(.system(size: 9))
-                    .foregroundStyle(.secondary)
-            }
-            Spacer(minLength: 0)
-        }
-        .frame(height: RailWindow.rosterH)
     }
 }
 
@@ -258,29 +238,37 @@ struct RailView: View {
 
     var body: some View {
         let expanded = store.islandExpanded
-        let queuedIDs = Set(store.attentionQueue.map(\.id))
-        let liveFiles = store.slots.filter { $0.file != nil }
-        let quiet = liveFiles.filter { !queuedIDs.contains($0.id) }
-        let w = expanded ? RailWindow.expandedWidth : RailWindow.collapsedWidth
-        // One pure function sizes BOTH this view and the panel. They can never disagree.
-        let h = RailWindow.panelHeight(
+        let islandW = expanded ? RailWindow.expandedWidth : RailWindow.collapsedWidth
+        let islandH = RailWindow.panelHeight(
             slotCount: store.slots.count,
             signalCount: store.attentionQueue.count,
-            quietCount: quiet.count,
             expanded: expanded
         )
 
-        VStack(spacing: RailWindow.eyeGap) {
-            EyesView(eyes: eyes, expanded: expanded)
-            if expanded {
-                expandedContent(queue: store.attentionQueue, quiet: quiet)
-            } else {
-                collapsedContent(queuedIDs: queuedIDs)
-            }
+        // The island is sized here but the PANEL is sized by relayout() from the
+        // same panelHeight() — and host.sizingOptions = [] stops this view from
+        // ever pushing a size onto the window (it once grew the panel 224pt off
+        // the screen edge that way). Around the island sits transparent slack
+        // (slackLeft/slackTop/slackBottom) so the stretch has room instead of clipping.
+        //
+        // THE STRIP DOES NOT PARTICIPATE IN THE CROSSFADE. Eyes and tiles are single
+        // instances pinned to the bezel in both states (see `strip`); only the rows
+        // fade. Two reasons: a tile rendered twice runs its one-shot emphasis twice
+        // and the invisible copy can eat the pulse, and two eye rows at different
+        // positions dissolving into each other is what made the eyes "snap".
+        //
+        // The rows are laid out ONCE at their final width and revealed by a growing
+        // clip. Laying them out at the animating width would re-wrap text on every
+        // frame — the "clipped, mangled rows" failure.
+        ZStack(alignment: .topTrailing) {
+            rows
+                .opacity(expanded ? 1 : 0)
+                .offset(x: expanded ? 0 : 6)   // rows arrive with the wall, not in place
+                .animation(RailWindow.fadeAnimation(expanding: expanded), value: expanded)
+            strip
         }
-        .padding(.vertical, RailWindow.padV)
-        .padding(.horizontal, RailWindow.padH)
-        .frame(width: w, height: h, alignment: .top)
+        .frame(width: islandW, height: islandH, alignment: .topTrailing)
+        .clipShape(IslandShape(tipRadius: expanded ? 16 : 8))
         .background(IslandShape(tipRadius: expanded ? 16 : 8).fill(Color(white: 0.05)))
         .overlay(
             IslandShape(tipRadius: expanded ? 16 : 8)
@@ -288,9 +276,25 @@ struct RailView: View {
                 .opacity(rimOpacity)
                 .allowsHitTesting(false)
         )
-        .rotationEffect(.degrees(leanAngle), anchor: .center)
-        .scaleEffect(y: stretchY, anchor: .center)
-        .animation(.easeInOut(duration: 0.2), value: leanAngle)
+        // NO island rotation. DESIGN-V2's "tip 4° toward the tile that needs you" is
+        // geometrically incompatible with "fused flush to the screen edge": rotating
+        // a bar of height h about ANY point on its right edge swings the far corner
+        // outward by (h/2)·sin θ — 6.5pt at 186pt tall — and outward is off-screen,
+        // where the window clips it. That was the "tilted and cut off" island. The
+        // lean lives in the tiles now (see `strip`), moving INTO the capsule's own
+        // padding, where it cannot clip. perch-check's no-clip assertion holds this.
+        //
+        // Stretch DOWNWARD from the pinned top: an upward stretch needs headroom
+        // above the island, and headroom above makes the anchor depend on height.
+        .scaleEffect(y: stretchY, anchor: .top)
+        // Pin the TOP-RIGHT corner inside a panel whose size never changes on hover.
+        // Both together are what keep the right edge welded: a fixed corner in a
+        // fixed coordinate space. Either alone is not enough — with the panel
+        // resizing, SwiftUI animated this same layout in local coordinates and the
+        // island slid in from 224pt inboard.
+        .padding(.top, RailWindow.slackTop)
+        .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .topTrailing)
+        .animation(RailWindow.sizeAnimation(expanding: expanded), value: expanded)
         .onChange(of: store.queueClearTick) { _, _ in
             // Celebration = endings only, once, <=900ms, env kill switch.
             guard festivity else { return }
@@ -303,37 +307,70 @@ struct RailView: View {
         }
     }
 
-    @ViewBuilder
-    private func collapsedContent(queuedIDs: Set<String>) -> some View {
-        VStack(spacing: RailWindow.tileGap) {
-            ForEach(store.slots) { slot in
-                TileView(
-                    slot: slot,
-                    now: store.now,
-                    queued: queuedIDs.contains(slot.id),
-                    onTap: { onTap(slot) },
-                    consumeEmphasis: { store.consumeEmphasis(slot.id) }
-                )
+    // MARK: The strip — eyes + tiles, welded to the bezel in BOTH states
+
+    /// A tile's position IS its identity, so the column never moves, never
+    /// reorders, never compacts, and never disappears. Expanding used to hide it and
+    /// substitute position-free roster chips, which taught the user the opposite.
+    ///
+    /// Tiles are a MAP. The signal rows beside them are a QUEUE (priority-ordered).
+    /// The map is what keeps the display honest; the queue answers "what next".
+    private var strip: some View {
+        let queuedIDs = Set(store.attentionQueue.map(\.id))
+        let leaning = store.attentionQueue.first?.id
+        return VStack(spacing: RailWindow.eyeGap) {
+            EyesView(eyes: eyes)
+            VStack(spacing: RailWindow.tileGap) {
+                ForEach(store.slots) { slot in
+                    let hovered = store.hoveredSlotID == slot.id
+                    TileView(
+                        slot: slot,
+                        now: store.now,
+                        queued: queuedIDs.contains(slot.id),
+                        onTap: { onTap(slot) },
+                        consumeEmphasis: { store.consumeEmphasis(slot.id) }
+                    )
+                    .overlay(
+                        RoundedRectangle(cornerRadius: 6)
+                            .stroke(Color.white.opacity(hovered ? 0.35 : 0), lineWidth: 1)
+                            .allowsHitTesting(false)
+                    )
+                    // The lean: the head of the queue — or whatever the cursor is on
+                    // — leans 2pt out of the wall. It moves into the capsule's 6pt
+                    // padding, so unlike rotating the capsule it can never clip.
+                    .offset(x: (hovered || slot.id == leaning) ? -2 : 0)
+                    .animation(.easeInOut(duration: 0.2), value: hovered)
+                    .animation(.easeInOut(duration: 0.25), value: leaning)
+                }
             }
+            Spacer(minLength: 0)
         }
+        .padding(.vertical, RailWindow.padV)
+        .padding(.horizontal, RailWindow.padH)
+        .frame(width: RailWindow.collapsedWidth, alignment: .top)
     }
 
-    @ViewBuilder
-    private func expandedContent(queue: [Slot], quiet: [Slot]) -> some View {
+    // MARK: The rows — what needs you, plus the keel
+
+    private var rows: some View {
+        let queue = store.attentionQueue
         let signal = Array(queue.prefix(5))
         let extras = queue.count - signal.count
-        VStack(alignment: .leading, spacing: RailWindow.sectionGap) {
+        return VStack(alignment: .leading, spacing: RailWindow.sectionGap) {
             if signal.isEmpty {
                 Text("nothing needs you")
                     .font(.system(size: 11))
                     .foregroundStyle(.white.opacity(0.5))
                     .frame(maxWidth: .infinity, alignment: .center)
-                    .frame(height: RailWindow.rowH - RailWindow.sectionGap)
+                    .frame(height: RailWindow.expandedRowH - RailWindow.sectionGap)
             } else {
-                VStack(alignment: .leading, spacing: RailWindow.sectionGap) {
-                    ForEach(signal) { slot in
-                        SignalRow(slot: slot, now: store.now, onTap: { onTap(slot) })
-                    }
+                ForEach(signal) { slot in
+                    SignalRow(
+                        slot: slot,
+                        now: store.now,
+                        highlighted: store.hoveredSlotID == slot.id,
+                        onTap: { onTap(slot) }
+                    )
                 }
             }
             if extras > 0 {
@@ -343,24 +380,26 @@ struct RailView: View {
                     .frame(maxWidth: .infinity, alignment: .center)
                     .frame(height: RailWindow.rosterH)
             }
-            if !quiet.isEmpty {
-                Rectangle()
-                    .fill(Color.white.opacity(0.12))
-                    .frame(height: 0.5)
-                QuietRosterView(quiet: quiet)
-            }
+            // Expansion never shrinks the island, so with few signals there is
+            // slack. Push the keel to the bottom edge rather than leaving a hole.
+            Spacer(minLength: 0)
+            Rectangle()
+                .fill(Color.white.opacity(0.12))
+                .frame(height: 0.5)
+            KeelView(store: store)
         }
-    }
-
-    /// Lean 4 degrees toward the tile that needs you (collapsed only - the
-    /// expanded island lists signals explicitly, so no lean there).
-    private var leanAngle: Double {
-        guard !store.islandExpanded, let top = store.attentionQueue.first,
-              let idx = store.slots.firstIndex(where: { $0.id == top.id }) else { return 0 }
-        let center = Double(store.slots.count - 1) / 2.0
-        if Double(idx) < center { return -4 }
-        if Double(idx) > center { return 4 }
-        return 0
+        .padding(.vertical, RailWindow.padV)
+        .padding(.leading, RailWindow.padH + 4)
+        .padding(.trailing, RailWindow.railStripW + RailWindow.railGutter)
+        .frame(
+            width: RailWindow.expandedWidth,
+            height: RailWindow.panelHeight(
+                slotCount: store.slots.count,
+                signalCount: store.attentionQueue.count,
+                expanded: true
+            ),
+            alignment: .top
+        )
     }
 
     /// Waiting escalation ceiling: steady amber rim at 10min, gentle breathe
@@ -376,6 +415,100 @@ struct RailView: View {
     }
 }
 
+// MARK: - The keel
+
+/// Two fixed lines at the island's bottom edge: the fleet by default, the hovered
+/// session's detail while the cursor is on a row or a tile. The SAME pixels,
+/// reinterpreted — no popover, no tooltip, no growing row, no second panel.
+///
+/// Its height is CONSTANT (RailWindow.keelH) and nothing about the island's geometry
+/// may depend on which session is hovered. Every layout bug this project has had was
+/// a value that should not have affected layout affecting it; perch-check's
+/// hover-row-static assertion is what keeps that true here.
+private struct KeelView: View {
+    @ObservedObject var store: SessionStore
+
+    var body: some View {
+        VStack(alignment: .leading, spacing: 1) {
+            if let slot = hovered, let f = slot.file {
+                Text(detailLine1(f))
+                    .lineLimit(1)
+                    .truncationMode(.head)      // keep the leaf of the path visible
+                Text(detailLine2(f, slot: slot))
+                    .lineLimit(1)
+            } else {
+                Text(fleetLine)
+                    .lineLimit(1)
+                Text(" ")
+            }
+        }
+        .font(.system(size: 10).monospacedDigit())
+        .foregroundStyle(.white.opacity(0.42))
+        .frame(maxWidth: .infinity, alignment: .leading)
+        .frame(height: RailWindow.keelH, alignment: .top)
+    }
+
+    private var hovered: Slot? {
+        guard let id = store.hoveredSlotID else { return nil }
+        return store.slots.first { $0.id == id }
+    }
+
+    private var fleetLine: String {
+        let live = store.liveSlots.count
+        let waiting = store.attentionQueue.count
+        var s = "\(live) agent\(live == 1 ? "" : "s")"
+        s += waiting > 0 ? " · \(waiting) waiting" : " · none waiting"
+        let oldest = store.oldestWait
+        if waiting > 0, oldest > 60 { s += " · oldest \(Int(oldest / 60))m" }
+        return s
+    }
+
+    /// agent · cwd. Only what ASE actually carries — no branch, no token count, no
+    /// "running 12m" (Perch only knows when it first SAW the session, and labelling
+    /// an unknown as a duration is a truthful-state violation).
+    private func detailLine1(_ f: SessionFile) -> String {
+        let home = FileManager.default.homeDirectoryForCurrentUser.path
+        var cwd = f.cwd.isEmpty ? "—" : f.cwd
+        if cwd.hasPrefix(home) { cwd = "~" + cwd.dropFirst(home.count) }
+        return "\(f.agent) · \(cwd)"
+    }
+
+    private func detailLine2(_ f: SessionFile, slot: Slot) -> String {
+        var parts: [String] = []
+        switch f.event {
+        case .needsInput:
+            parts.append("waiting \(elapsed(f))")
+            if let a = f.attention {
+                parts.append(a.priority.rawValue)
+                parts.append(a.kind.rawValue)
+            }
+        case .working:
+            parts.append("working \(elapsed(f))")
+            if slot.isStaleWorking { parts.append("stale") }
+        case .blocked:  parts.append("blocked \(elapsed(f))")
+        case .failed:   parts.append("failed")
+        case .done:     parts.append("done")
+        case .idle:     parts.append("idle \(elapsed(f))")
+        case .spawned:  parts.append("spawned")
+        case .ended:    parts.append("ended")
+        }
+        if f.artifact != nil { parts.append("↗") }
+        if let parent = f.parent,
+           let p = store.slots.first(where: { $0.id == parent })?.file {
+            parts.append("↳ \(p.project)")
+        }
+        return parts.joined(separator: " · ")
+    }
+
+    private func elapsed(_ f: SessionFile) -> String {
+        guard let t = ISODate.parse(f.ts) else { return "" }
+        let s = max(0, store.now.timeIntervalSince(t))
+        if s < 60 { return "<1m" }
+        if s < 3600 { return "\(Int(s / 60))m" }
+        return "\(Int(s / 3600))h\(Int(s.truncatingRemainder(dividingBy: 3600) / 60))m"
+    }
+}
+
 // MARK: - Rail window (the island panel)
 
 /// The island: a notch-like capsule fused to the RIGHT screen edge, top
@@ -384,7 +517,11 @@ struct RailView: View {
 @MainActor
 final class RailWindow {
     static let collapsedWidth: CGFloat = 36
-    static let expandedWidth: CGFloat = 260
+    /// 296 = 260 of rows + the 36pt tile strip that now stays pinned at the bezel
+    /// in both states, + an 8pt gutter between them.
+    static let expandedWidth: CGFloat = 296
+    static var railStripW: CGFloat { collapsedWidth }
+    static let railGutter: CGFloat = 8
 
     static let padV: CGFloat = 10
     static let padH: CGFloat = 6
@@ -392,9 +529,47 @@ final class RailWindow {
     static let eyeGap: CGFloat = 8
     static let tileH: CGFloat = 24
     static let tileGap: CGFloat = 6
-    static let rowH: CGFloat = 40
     static let rosterH: CGFloat = 18
     static let sectionGap: CGFloat = 6
+    /// Expanded signal rows are taller than v1's: two lines of the verbatim ask
+    /// instead of one truncated line. Real content is what earns the extra height.
+    static let expandedRowH: CGFloat = 52
+    /// The keel: two fixed lines at the island's bottom edge (fleet summary, or the
+    /// hovered session's detail). Constant height, so no geometry can depend on what
+    /// the cursor is pointing at.
+    static let keelH: CGFloat = 32
+    /// Expansion always grows DOWNWARD by at least one real row. Not padding: the
+    /// always-present keel occupies exactly this.
+    static var minGrow: CGFloat { sectionGap + keelH }
+
+    // MARK: Motion policy
+
+    /// Hover motion is a direct response to the user's own cursor, so unlike the
+    /// queue-clear celebration it is NOT gated by PERCH_FESTIVITY and not
+    /// charged to the 2s emphasis budget — those govern *unsolicited* motion.
+    /// Killing this would read as broken, not calm. It IS gated by the system
+    /// Reduce Motion setting (read live; people toggle it) and by PERCH_MOTION=off,
+    /// which restores byte-for-byte instant geometry for tests.
+    static var motionEnabled: Bool {
+        ProcessInfo.processInfo.environment["PERCH_MOTION"] != "off"
+            && !NSWorkspace.shared.accessibilityDisplayShouldReduceMotion
+    }
+    static let expandDuration: TimeInterval = 0.18
+    static let collapseDuration: TimeInterval = 0.16
+
+    /// dampingFraction 0.9: enough spring to feel alive, not enough to overshoot.
+    /// Overshoot would push pixels past the bezel, where the window clips them.
+    static func sizeAnimation(expanding: Bool) -> Animation? {
+        guard motionEnabled else { return nil }
+        return .spring(response: expanding ? 0.28 : 0.24, dampingFraction: 0.9,
+                       blendDuration: 0)
+    }
+    static func fadeAnimation(expanding: Bool) -> Animation? {
+        guard motionEnabled else { return nil }
+        return expanding
+            ? .easeOut(duration: 0.10).delay(0.08)
+            : .easeIn(duration: 0.10)
+    }
 
     private let panel: NSPanel
     private weak var store: SessionStore?
@@ -403,6 +578,12 @@ final class RailWindow {
 
     private var hoverTimer: Timer?
     private var collapseAt: Date?
+    /// Where the island sits when collapsed. Recomputed on every relayout and
+    /// read by hoverZone, which must stay independent of the expansion state.
+    private var collapsedRect: NSRect = .zero
+    /// Where the island is drawn when expanded. Same top-right corner as
+    /// collapsedRect, larger in both axes.
+    private var expandedRect: NSRect = .zero
 
     /// The island lives on the RIGHTMOST display - "fused to the screen edge".
     /// NEVER NSScreen.main: .main follows keyboard focus, so on this machine's
@@ -412,10 +593,21 @@ final class RailWindow {
     /// the display arrangement itself changes.
     private(set) var pinnedScreen: NSScreen
 
+    /// PERCH_SCREEN picks the host display: `rightmost` (default), `built-in`,
+    /// or `mouse` (whichever display the cursor is on right now, resolved once
+    /// at launch). Anything unset behaves as before.
     static func pickScreen() -> NSScreen {
-        NSScreen.screens.max(by: { $0.frame.maxX < $1.frame.maxX })
-            ?? NSScreen.main
-            ?? NSScreen.screens[0]
+        let screens = NSScreen.screens
+        let fallback = NSScreen.main ?? screens[0]
+        switch ProcessInfo.processInfo.environment["PERCH_SCREEN"] {
+        case "built-in":
+            return screens.first { $0.frame.origin == .zero } ?? fallback
+        case "mouse":
+            let loc = NSEvent.mouseLocation
+            return screens.first { $0.frame.contains(loc) } ?? fallback
+        default:
+            return screens.max(by: { $0.frame.maxX < $1.frame.maxX }) ?? fallback
+        }
     }
 
     /// Island top edge in screen coords - cards anchor to this.
@@ -436,11 +628,20 @@ final class RailWindow {
         panel.backgroundColor = .clear
         panel.hasShadow = false
         panel.ignoresMouseEvents = false
-        panel.contentView = NSHostingView(rootView: RailView(store: store, eyes: eyes, onTap: onTap))
+        let host = NSHostingView(rootView: RailView(store: store, eyes: eyes, onTap: onTap))
+        // Belt and braces with RailView's flexible frame: an empty sizingOptions
+        // set means the hosting view never propagates a content size to the
+        // window, so relayout() is the only thing that can move the island.
+        host.sizingOptions = []
+        panel.contentView = host
 
         eyes.islandCenterProvider = { [weak self] in
             guard let self else { return .zero }
-            let f = self.panel.frame
+            // collapsedRect, not panel.frame: the panel is taller during the
+            // collapse tail, and deriving the face from it made the pupils twitch
+            // every time the island closed. The island's top-right corner is the
+            // one fixed point in the whole layout.
+            let f = self.collapsedRect == .zero ? self.panel.frame : self.collapsedRect
             // The face sits top-right of the island (near the bezel edge).
             return CGPoint(x: f.maxX - 18, y: f.maxY - RailWindow.padV - RailWindow.eyeH / 2)
         }
@@ -461,7 +662,14 @@ final class RailWindow {
             Task { @MainActor [weak self] in self?.pollHover() }
         }
 
+        // `.receive(on: RunLoop.main)` is load-bearing, not ceremony. @Published
+        // fires from willSet, so a sink that reads the property back gets the
+        // PRE-change value: relayout() saw islandExpanded == false while
+        // expanding, computed a collapsed frame, and returned early as a no-op —
+        // leaving SwiftUI to draw expanded content into a 36pt window. Hopping
+        // one runloop pass means relayout() always reads committed state.
         store.$slots
+            .receive(on: RunLoop.main)
             .sink { [weak self] _ in
                 guard let self, let store = self.store else { return }
                 self.eyes.poke()
@@ -472,7 +680,17 @@ final class RailWindow {
 
         store.$islandExpanded
             .removeDuplicates()
+            .receive(on: RunLoop.main)
             .sink { [weak self] _ in self?.relayout() }
+            .store(in: &cancellables)
+
+        // Hovering a row or tile changes no geometry, so it produces no relayout —
+        // which would make it invisible to the checker. Probe it explicitly instead,
+        // so "the detail changed and the island did NOT move" is machine-checkable.
+        store.$hoveredSlotID
+            .removeDuplicates()
+            .receive(on: RunLoop.main)
+            .sink { [weak self] _ in self?.probe("hover-target") }
             .store(in: &cancellables)
 
         NotificationCenter.default.addObserver(
@@ -488,13 +706,192 @@ final class RailWindow {
         relayout()
     }
 
+    /// The region whose hover expands the island: the union of the collapsed
+    /// island and whatever the panel currently occupies, plus a 6pt margin for
+    /// edge wobble.
+    ///
+    /// Deriving this from `panel.frame` ALONE is a feedback loop: expanding
+    /// changes the frame, which changes the test that caused the expansion. The
+    /// union makes the zone monotonic - it only ever grows when expanded - so
+    /// hovering can never move the trigger out from under the cursor.
+    /// The DRAWN island right now — collapsed or expanded, never the panel.
+    private var islandRect: NSRect {
+        (store?.islandExpanded == true ? expandedRect : collapsedRect)
+    }
+
+    private var hoverZone: NSRect {
+        // Union of the collapsed island and the island as currently drawn, plus a
+        // 6pt margin for edge wobble. Monotonic by construction — the expanded
+        // island shares the collapsed one's top-right corner and is larger in both
+        // axes — so hovering can never move the trigger out from under the cursor.
+        //
+        // Derived from the ISLAND, not the panel: the panel is now permanently
+        // expanded-sized, so using it would make the trigger 236pt wider than
+        // anything visible and expand the island from a fifth of the way across
+        // the screen.
+        islandRect.union(collapsedRect).insetBy(dx: -6, dy: -6)
+    }
+
+    /// Frame equality with a 1pt tolerance, because AppKit rounds a window frame
+    /// to the backing grid: ask for 142.4pt tall and `panel.frame` reports 143.
+    /// Exact comparison therefore NEVER matches, which turned both the idempotent
+    /// early-return and the collapse watchdog into no-ops — a 15Hz relayout storm
+    /// that the checker exposed as "23 collapse layouts after leaving" where one
+    /// was expected. Nothing looked wrong on screen; the number was wrong.
+    static func sameFrame(_ a: NSRect, _ b: NSRect, tolerance: CGFloat = 1.0) -> Bool {
+        abs(a.minX - b.minX) <= tolerance && abs(a.minY - b.minY) <= tolerance
+            && abs(a.width - b.width) <= tolerance && abs(a.height - b.height) <= tolerance
+    }
+
+    private func rectDesc(_ r: NSRect) -> String {
+        "(\(Int(r.minX)),\(Int(r.minY)) \(Int(r.width))x\(Int(r.height)))"
+    }
+
+    // MARK: - Probe (machine-readable geometry for tools/perch-check)
+
+    /// PERCH_PROBE=<path> appends one JSON object per layout decision.
+    ///
+    /// This exists so a checker — or a model that cannot see the screen — can
+    /// assert what the island is actually doing instead of inferring it from the
+    /// source. Every bug this file has shipped was invisible in the code and
+    /// obvious in these six numbers.
+    private static let probePath = ProcessInfo.processInfo.environment["PERCH_PROBE"]
+
+    /// How far the DRAWN island escapes its window, per edge, in points.
+    ///
+    /// The island is a rect inside the panel, scaled vertically about its top edge
+    /// by the celebration stretch.
+    /// A window clips its content, so any positive value here is a visibly
+    /// sliced corner — the exact defect that made the island look "tilted and
+    /// cut off". Composing the transforms and measuring the corners turns that
+    /// into a number a test can fail on.
+    private func overflow(islandWidth: CGFloat, islandHeight: CGFloat,
+                          panel size: NSSize, stretch: CGFloat) -> [String: CGFloat] {
+        // Island placement inside the panel: trailing edge, pinned slackTop below
+        // the panel's top. This MUST mirror RailView's actual layout — it used to
+        // say "vertically centred", which stopped being true when the slack became
+        // asymmetric, so the model measured a rectangle that was not on screen.
+        let x0 = size.width - islandWidth, x1 = size.width
+        let y0 = RailWindow.slackTop, y1 = y0 + islandHeight
+        let top = y0                                           // stretch anchors here
+        var minX = CGFloat.greatestFiniteMagnitude, maxX = -CGFloat.greatestFiniteMagnitude
+        var minY = CGFloat.greatestFiniteMagnitude, maxY = -CGFloat.greatestFiniteMagnitude
+        for corner in [CGPoint(x: x0, y: y0), CGPoint(x: x1, y: y0),
+                       CGPoint(x: x0, y: y1), CGPoint(x: x1, y: y1)] {
+            var p = corner
+            p.y = top + (p.y - top) * stretch      // celebration stretch, downward
+            minX = min(minX, p.x); maxX = max(maxX, p.x)
+            minY = min(minY, p.y); maxY = max(maxY, p.y)
+        }
+        return ["left": -minX, "right": maxX - size.width,
+                "top": -minY, "bottom": maxY - size.height]
+    }
+
+    private func probe(_ kind: String, extra: [String: Any] = [:]) {
+        guard let path = RailWindow.probePath, let store else { return }
+        let expanded = store.islandExpanded
+        let islandW = expanded ? RailWindow.expandedWidth : RailWindow.collapsedWidth
+        let islandH = Self.panelHeight(slotCount: store.slots.count,
+                                       signalCount: store.attentionQueue.count,
+                                       expanded: expanded)
+        let f = panel.frame
+        let vis = pinnedScreen.visibleFrame
+        var record: [String: Any] = [
+            "kind": kind,
+            "t": Date().timeIntervalSince1970,
+            "expanded": expanded,
+            "visible": panel.isVisible,
+            "slots": store.slots.count,
+            "signals": store.attentionQueue.count,
+            "island": ["w": islandW, "h": islandH],
+            "islandRect": ["x": islandRect.minX, "y": islandRect.minY,
+                           "w": islandRect.width, "h": islandRect.height],
+            "panel": ["x": f.minX, "y": f.minY, "w": f.width, "h": f.height],
+            "screen": ["x": vis.minX, "y": vis.minY, "w": vis.width, "h": vis.height],
+            // Flush against the bezel? Must be 0.
+            // Flush against the bezel is a property of the ISLAND, not the panel:
+            // the panel is permanently expanded-sized and would always read 0.
+            "edgeGap": vis.maxX - islandRect.maxX,
+            "panelEdgeGap": vis.maxX - f.maxX,
+            "hoverZone": ["x": hoverZone.minX, "y": hoverZone.minY,
+                          "w": hoverZone.width, "h": hoverZone.height],
+            "overflow": overflow(islandWidth: islandW, islandHeight: islandH,
+                                 panel: f.size, stretch: 1.08),
+            "hoveredSlotID": store.hoveredSlotID ?? NSNull(),
+            "tileColumn": ["x": islandRect.maxX - RailWindow.railStripW,
+                           "y": islandRect.minY, "w": RailWindow.railStripW,
+                           "h": islandRect.height],
+        ]
+        record.merge(extra) { _, new in new }
+        guard let data = try? JSONSerialization.data(withJSONObject: record),
+              var line = String(data: data, encoding: .utf8) else { return }
+        line += "\n"
+        if let handle = FileHandle(forWritingAtPath: path) {
+            handle.seekToEndOfFile()
+            handle.write(Data(line.utf8))
+            try? handle.close()
+        } else {
+            try? line.write(toFile: path, atomically: true, encoding: .utf8)
+        }
+    }
+
+    /// PERCH_DEBUG=1 prints the geometry every time the hover verdict flips.
+    /// Layout bugs here are invisible from the code (the last three "root
+    /// cause" rewrites were blind guesses); this makes them observable.
+    private static let debugHover = ProcessInfo.processInfo.environment["PERCH_DEBUG"] == "1"
+    private var lastInside: Bool?
+
+    /// Which session the cursor is over, resolved from geometry rather than from
+    /// SwiftUI's `.onHover`.
+    ///
+    /// Not a testing convenience — `.onHover` is the wrong tool in this panel and
+    /// this project already knows it: stale tracking areas are why EXPANSION is
+    /// polled (NOTES invariant, "the stuck-open island bug"). The same staleness
+    /// applies to sub-hover, and on top of that a warped cursor generates no
+    /// mouse-moved events at all, so `.onHover` fires only when a human happens to
+    /// drag through. Polling makes it deterministic for both the human and the
+    /// checker, from the same constants panelHeight() uses.
+    private func slotUnderCursor(_ mouse: NSPoint) -> String? {
+        guard let store, store.islandExpanded else { return nil }
+        let r = islandRect
+        guard r.contains(mouse) else { return nil }
+        let contentTop = r.maxY - (RailWindow.padV + RailWindow.eyeH + RailWindow.eyeGap)
+        // Above the content (i.e. over the eye row) is not a session. Guarding only
+        // `i >= 0` does NOT catch this: Swift truncates toward zero, so a cursor
+        // half a row ABOVE the first tile computes i = Int(-0.5) = 0 and reports the
+        // first session. The face is not a tile.
+        let dy = contentTop - mouse.y
+        guard dy >= 0 else { return nil }
+        if mouse.x >= r.maxX - RailWindow.railStripW {
+            // The pinned tile column: 24pt tiles on a 30pt pitch.
+            let i = Int(dy / (RailWindow.tileH + RailWindow.tileGap))
+            guard i < store.slots.count, store.slots[i].file != nil else { return nil }
+            return store.slots[i].id
+        }
+        // The signal rows: 46pt rows on a 52pt pitch, priority-ordered.
+        let queue = Array(store.attentionQueue.prefix(5))
+        let i = Int(dy / RailWindow.expandedRowH)
+        guard i < queue.count else { return nil }
+        return queue[i].id
+    }
+
     /// Poll-driven hover: inside -> expand immediately; outside -> collapse
     /// after 250ms grace so the island never sticks open and never flickers.
     private func pollHover() {
         guard let store, panel.isVisible else { return }
-        let loc = NSEvent.mouseLocation
-        // Small grace margin so edge wobbles don't flicker.
-        let inside = panel.frame.insetBy(dx: -6, dy: -6).contains(loc)
+        let mouse = NSEvent.mouseLocation
+        let inside = hoverZone.contains(mouse)
+        if inside != lastInside {
+            lastInside = inside
+            probe("hover", extra: ["inside": inside,
+                                   "mouseX": mouse.x, "mouseY": mouse.y])
+            if RailWindow.debugHover {
+                print("[Perch] hover=\(inside) mouse=\(Int(mouse.x)),\(Int(mouse.y)) "
+                    + "panel=\(rectDesc(panel.frame)) zone=\(rectDesc(hoverZone)) "
+                    + "screen=\(rectDesc(pinnedScreen.visibleFrame))")
+                fflush(stdout)
+            }
+        }
         if inside {
             collapseAt = nil
             if !store.islandExpanded { store.islandExpanded = true }
@@ -506,6 +903,17 @@ final class RailWindow {
             }
         } else {
             collapseAt = nil
+        }
+
+        // The panel is permanently expanded-sized, so up to 236pt of it is
+        // transparent nothing sitting over the desktop. Let clicks through it
+        // unless the cursor is actually over the drawn island, or the island would
+        // silently swallow every click in a wide strip down the screen edge.
+        let target = slotUnderCursor(mouse)
+        if store.hoveredSlotID != target { store.hoveredSlotID = target }
+        let overIsland = islandRect.insetBy(dx: -2, dy: -2).contains(mouse)
+        if panel.ignoresMouseEvents == overIsland {
+            panel.ignoresMouseEvents = !overIsland
         }
     }
 
@@ -519,54 +927,135 @@ final class RailWindow {
             if panel.isVisible { panel.orderOut(nil) }   // the island vanishes entirely
             return
         }
+        // THE PANEL NEVER CHANGES SIZE ON HOVER. It is always big enough for the
+        // expanded state; only the island inside it animates.
+        //
+        // This is not an optimisation, it is the only correct option. When the
+        // panel resized, NSHostingView's coordinate space shifted 224pt and
+        // SwiftUI animated the island's geometry in LOCAL coordinates — local
+        // x=48 -> x=272 — with no idea the window had moved the opposite way. On
+        // screen that read as the island starting a fifth of the way inboard and
+        // sliding right to meet the bezel: "the border gets pulled off the bezel
+        // and snaps back". No anchor or alignment fixes it, because the bug is
+        // that the reference frame itself moved mid-animation. A static panel has
+        // one fixed coordinate space, so the island's right edge is welded to the
+        // bezel at every instant, by construction. tools/perch-bezel measures it
+        // optically; the analytic checks cannot see inside SwiftUI's layout.
         let expanded = store.islandExpanded
-        let queuedIDs = Set(store.attentionQueue.map(\.id))
-        let quietCount = store.slots.filter { $0.file != nil && !queuedIDs.contains($0.id) }.count
-        let width = expanded ? RailWindow.expandedWidth : RailWindow.collapsedWidth
-        let height = Self.panelHeight(
+        let collapsedH = Self.collapsedHeight(slotCount: store.slots.count)
+        // The panel is sized for the EXPANDED state regardless of hover, so its
+        // size depends only on the fleet — never on hover.
+        let expandedH = Self.panelHeight(
             slotCount: store.slots.count,
             signalCount: store.attentionQueue.count,
-            quietCount: quietCount,
-            expanded: expanded
+            expanded: true
         )
-        // Anchor the island's TOP edge to where the centered collapsed island's
-        // top sits - expansion grows downward, the face never jumps.
-        let anchorH = Self.panelHeight(slotCount: store.slots.count, signalCount: 0, quietCount: 0, expanded: false)
-        let x = screen.frame.maxX - width
-        var y = screen.visibleFrame.midY + anchorH / 2 - height
-        y = max(y, screen.visibleFrame.minY + 8)   // keep on-screen at swarm scale
-        let frame = NSRect(x: x, y: y, width: width, height: height)
-        onLayout?(y + height)
+        // One geometry funnel: `visible` for BOTH axes (a right-edge Dock moves
+        // visibleFrame.maxX, and mixing it with frame.maxX put the island under
+        // the Dock). The island's top-right corner is the fixed point of the whole
+        // layout: (visible.maxX, anchorTop), identical in both states.
+        let visible = screen.visibleFrame
+        let anchorTop = min(visible.midY + collapsedH / 2, visible.maxY - Self.slackTop)
+
+        let panelW = RailWindow.expandedWidth + Self.slackLeft
+        let panelH = expandedH + Self.slackTop + Self.slackBottom(islandHeight: expandedH)
+        let panelTop = anchorTop + Self.slackTop
+        let panelY = max(panelTop - panelH, visible.minY + 8)
+        let frame = NSRect(x: visible.maxX - panelW, y: panelY,
+                           width: panelW, height: panelTop - panelY)
+
+        /// Where the island is actually DRAWN, per state, in screen coords. This —
+        /// not the panel — is what hover and the eyes key off, and what the checker
+        /// asserts on: the panel now carries up to 236pt of transparent slack, and
+        /// asserting on it would hide a drifting island entirely.
+        func islandRect(expanded: Bool) -> NSRect {
+            let w = expanded ? RailWindow.expandedWidth : RailWindow.collapsedWidth
+            let h = expanded ? expandedH : collapsedH
+            return NSRect(x: visible.maxX - w, y: anchorTop - h, width: w, height: h)
+        }
+        collapsedRect = islandRect(expanded: false)
+        expandedRect = islandRect(expanded: true)
+        onLayout?(anchorTop)                            // the island's top edge
 
         // IDEMPOTENT: one funnel computes the desired state and applies it
-        // atomically. No NSAnimationContext/animator - the 0.18s frame tween
-        // fought SwiftUI's fixed-size layout (clipped, mangled rows) and raced
-        // with repeat relayouts. Instant geometry; SwiftUI owns the flair.
-        let visible = panel.isVisible
-        if visible && panel.frame == frame { return }
-        panel.setFrame(frame, display: visible)
-        if !visible {
-            panel.alphaValue = 1
-            panel.orderFrontRegardless()
+        // atomically. The desired frame is now a pure function of the fleet.
+        let onScreen = panel.isVisible
+        let frameChanged = !(onScreen && Self.sameFrame(panel.frame, frame))
+        if frameChanged {
+            panel.setFrame(frame, display: onScreen)
+            if RailWindow.debugHover {
+                print("[Perch] relayout expanded=\(expanded) want=\(rectDesc(frame)) "
+                    + "got=\(rectDesc(panel.frame))")
+                fflush(stdout)
+            }
+            if !onScreen {
+                panel.alphaValue = 1
+                panel.orderFrontRegardless()
+            }
         }
+        // Probe unconditionally, AFTER the frame work. Now that the panel size no
+        // longer depends on hover, expanding leaves the frame untouched — and when
+        // this record was emitted only on a frame change, the expansion became
+        // invisible to the checker ("0 expanded layouts") even though it happened.
+        // What is asserted has to be the island, not the window.
+        probe("relayout", extra: ["wantX": frame.minX, "wantY": frame.minY,
+                                  "wantW": frame.width, "wantH": frame.height,
+                                  "frameChanged": frameChanged])
+    }
+
+    /// Collapsed island height: the eye row plus the fixed-position tile stack.
+    static func collapsedHeight(slotCount n: Int) -> CGFloat {
+        padV * 2 + eyeH + eyeGap + CGFloat(n) * tileH + CGFloat(max(n - 1, 0)) * tileGap
+    }
+
+    /// Transparent slack around the island inside its panel.
+    ///
+    /// A window clips its content, so ANY transform that moves pixels outside the
+    /// island's own bounds gets sliced (the 1.08 queue-clear stretch chopped its
+    /// ends). The panel is therefore bigger than the island.
+    ///
+    /// The slack is ASYMMETRIC and `top` is a CONSTANT, which is load-bearing: the
+    /// island is pinned by its top-right corner at (panel.maxX, panel.maxY - top),
+    /// and that point must be identical in both states. When the slack was
+    /// symmetric and proportional to height, the corner moved between states, so
+    /// during the expansion the island's right edge visibly pulled off the bezel
+    /// and snapped back — it was being POSITIONED by centre alignment from an
+    /// animating size instead of anchored. Growth must be leftward and downward
+    /// from a fixed corner, so all the give lives on the left and the bottom.
+    static let slackLeft: CGFloat = 12
+    static let slackTop: CGFloat = 4                     // rounding headroom only
+    static func slackBottom(islandHeight: CGFloat) -> CGFloat {
+        islandHeight * 0.10 + 8                          // the 1.08 stretch, downward
     }
 
     /// Single source of truth for island height - used by BOTH the panel and
     /// the SwiftUI view, so they can never disagree. (The fittingSize
     /// experiment did disagree; never again.)
-    static func panelHeight(slotCount n: Int, signalCount: Int, quietCount: Int, expanded: Bool) -> CGFloat {
+    ///
+    /// EXPANSION NEVER SHRINKS THE ISLAND. Signal rows are more compact than a
+    /// tile per agent, so from 3 agents up the raw expanded height comes out
+    /// SHORTER than the collapsed one (5 agents: 186 -> 106). With the top edge
+    /// pinned, those pixels vanished off the bottom, out from under the very
+    /// cursor that triggered the expansion - which un-hovered it, collapsed it,
+    /// re-hovered it, at 4Hz. That was the "it jumps to the middle of the
+    /// screen" bug. The floor below is load-bearing, not cosmetic.
+    static func panelHeight(slotCount n: Int, signalCount: Int, expanded: Bool) -> CGFloat {
+        let collapsed = collapsedHeight(slotCount: n)
+        if !expanded { return collapsed }
         var h = padV * 2 + eyeH + eyeGap
-        if !expanded {
-            return h + CGFloat(n) * tileH + CGFloat(max(n - 1, 0)) * tileGap
-        }
         let nSig = min(signalCount, 5)
         h += nSig > 0
-            ? CGFloat(nSig) * (rowH - sectionGap) + CGFloat(nSig - 1) * sectionGap
-            : (rowH - sectionGap)
-        let extras = signalCount - nSig
-        if extras > 0 { h += sectionGap + rosterH }
-        if quietCount > 0 { h += sectionGap + 0.5 + sectionGap + rosterH }
-        return h
+            ? CGFloat(nSig) * (expandedRowH - sectionGap) + CGFloat(nSig - 1) * sectionGap
+            : (expandedRowH - sectionGap)
+        if signalCount > nSig { h += sectionGap + rosterH }   // "N more waiting"
+        h += sectionGap + 0.5 + sectionGap + keelH            // hairline + keel, always
+        // The floor is collapsed + minGrow, not collapsed: hovering must visibly
+        // extend the island downward even when there is little to say. It also keeps
+        // the pinned tile column inside the island by construction — from ~6 agents
+        // up the tile stack is taller than anything the rows have to report, so this
+        // floor governs and the growth is exactly one keel. Small, but true; faking
+        // more would put transparent void under the cursor.
+        return max(h, collapsed + minGrow)
     }
 }
 

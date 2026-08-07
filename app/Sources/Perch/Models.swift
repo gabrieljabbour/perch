@@ -50,6 +50,18 @@ struct SessionFile: Codable {
     var summary: String = ""
     var artifact: String? = nil
     var attention: Attention? = nil
+
+    /// Same session, re-stated as a different event. Used by the consumer-side
+    /// staleness rule (SessionStore.abandonedAfter) to retire entries whose
+    /// emitter died without ever sending `ended`. Never written back to disk —
+    /// the registry belongs to the emitter.
+    func replacingEvent(_ newEvent: SessionEvent, summary newSummary: String) -> SessionFile {
+        var copy = self
+        copy.event = newEvent
+        copy.summary = newSummary
+        copy.attention = Attention(priority: .low)
+        return copy
+    }
 }
 
 enum ISODate {

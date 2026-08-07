@@ -25,7 +25,19 @@ purple sparkle = spawned · 50% dimmed = ended (fades to a gap after 10s) ·
 ## Hook up real agents
 ```bash
 bash ../adapters/claude-code/install.sh     # Claude Code hooks -> ASE events
+bash ../adapters/universal/install.sh       # amplifier + codex, via transcripts
 ../shim/ase-wrap --project demo -- sleep 3  # ANY CLI agent, registry-only
+```
+Three sensing strategies, in descending fidelity: **hooks** (Claude Code — the
+only source of true `needs_input`), **transcript tailing** (`ase-watch`: any
+harness that writes a session log; sees turns start/stop, not permission
+prompts), **wrapping** (`ase-wrap`: any command at all; sees start/exit only).
+They coexist — `ase-watch` never overwrites a registry file another emitter
+owns, and skips Claude Code by default.
+
+```bash
+../adapters/universal/ase-watch --list                  # what's supported
+../adapters/universal/ase-watch --once --dry-run -v     # what it WOULD report
 ```
 
 ## Reading order
@@ -48,6 +60,39 @@ bash ../adapters/claude-code/install.sh     # Claude Code hooks -> ASE events
 - Queue-clear celebration: happy-arc eyes + 1.08 vertical stretch, ≤900ms,
   once per drain, `PERCH_FESTIVITY=off` kills it.
 - Island-wide motion budget: max one emphasis pulse per 2s (in SessionStore).
+
+## Geometry invariants — READ BEFORE TOUCHING RailWindow
+
+Three "root cause" rewrites of island sizing shipped three different bugs. The
+reason wasn't the math; it was that layout can't be verified by reading code.
+**Run it and look** (`PERCH_DEBUG=1` prints every hover flip and every
+relayout's want-vs-got frame), and hold these invariants:
+
+1. **The panel owns geometry; the view fills it.** `RailWindow.panelHeight` is
+   the only sizing authority. RailView must NOT declare an intrinsic
+   `.frame(width:height:)` — when it did, NSHostingView pushed that size onto
+   the window anchored at the existing origin, so expanding grew the island
+   224pt *rightward off the screen edge* and left it clipped there.
+   `host.sizingOptions = []` enforces this.
+2. **@Published fires on willSet.** A sink that reads the property back gets the
+   PRE-change value. `relayout()` read `islandExpanded == false` while
+   expanding, computed a collapsed frame, and no-oped. Both store subscriptions
+   therefore `.receive(on: RunLoop.main)`. Removing that hop silently returns
+   the island to a 36pt window drawing 260pt of content.
+3. **Expansion never shrinks the island** (`panelHeight` clamps to
+   `collapsedHeight`). Signal rows are denser than one tile per agent, so from
+   3 agents up the raw expanded height is *shorter* than collapsed — and with
+   the top edge pinned those pixels vanished from under the cursor that caused
+   the expansion, un-hovering it: expand→collapse→expand at ~4Hz. That was
+   "it jumps to the middle of the screen".
+4. **The hover zone must not depend on the expansion state it controls.**
+   `hoverZone` is the union of the collapsed rect and the live panel frame, so
+   it only ever grows. Deriving it from `panel.frame` alone is the same
+   feedback loop as (3).
+5. **One coordinate space per calculation.** `visibleFrame` for both axes
+   (mixing it with `frame.maxX` puts the island under a right-edge Dock), and
+   remember `NSEvent.mouseLocation` is Cocoa (y-up) while `CGDisplayBounds` is
+   y-down.
 
 ## Known limits (next up, in order)
 1. Open session = log stub, not real terminal focus (iTerm2 integration next).

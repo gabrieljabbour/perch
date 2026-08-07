@@ -13,6 +13,16 @@ final class SessionStore: ObservableObject {
     /// Island hover expansion — pure UI state (view-driven, not agent truth).
     @Published var islandExpanded = false
 
+    /// Which session the cursor is on, if any — pure UI state, like islandExpanded.
+    ///
+    /// This is the most dangerous variable in the expanded design: every layout bug
+    /// this project has shipped was a value that should not have affected layout
+    /// affecting it. It drives the keel's text and the row/tile cross-highlight and
+    /// NOTHING ELSE. It must never reach RailWindow.panelHeight — which is why that
+    /// function does not take it, and why perch-check's hover-row-static asserts the
+    /// island's rect is invariant while this changes.
+    @Published var hoveredSlotID: String?
+
     /// Increments exactly once per queue-drain transition (nothing needs the human).
     /// Drives the one-shot "queue-clear stretch". at-most-once by construction.
     @Published private(set) var queueClearTick = 0
@@ -42,11 +52,45 @@ final class SessionStore: ObservableObject {
             .appendingPathComponent(".agents/sessions", isDirectory: true)
     }
 
+    /// PERCH_SCENARIO seeds a FROZEN set of sessions and then changes nothing —
+    /// the demo driver's random churn makes a UI check unreproducible, and a
+    /// check you can't repeat can't gate a change. Format: comma-separated ASE
+    /// event names, one per slot, position = slot index.
+    ///
+    ///   PERCH_SCENARIO=needs_input,working,idle
+    ///   PERCH_SCENARIO=working,working,needs_input,idle,working   # need off-centre
+    ///
+    /// This is what makes "does the lean clip at slot 0 with 5 agents?" a
+    /// question a machine can answer the same way twice.
+    private func seedScenario(_ spec: String) {
+        let events = spec.split(separator: ",").compactMap {
+            SessionEvent(rawValue: $0.trimmingCharacters(in: .whitespaces))
+        }
+        for (i, event) in events.enumerated() {
+            let s = DemoSession(id: "scenario-\(i)", project: SessionStore.demoProjects[i % 5], offset: 0)
+            apply(freshDemoFile(index: i, session: s, event: event))
+        }
+        evaluateQueueClear()
+        onChange?()
+        print("[Perch] scenario slots=\(events.count) spec=\(spec)")
+    }
+
     func start() {
         if !demo {
             try? FileManager.default.createDirectory(at: sessionsDir, withIntermediateDirectories: true)
         }
         print("[Perch] started demo=\(demo) sessions-dir=\(sessionsDir.path)")
+
+        if let spec = ProcessInfo.processInfo.environment["PERCH_SCENARIO"], !spec.isEmpty {
+            now = Date()
+            seedScenario(spec)
+            // Heartbeat only — `now` still advances so waiting arcs/rim render,
+            // but no session ever changes state.
+            timer = Timer.scheduledTimer(withTimeInterval: 0.5, repeats: true) { [weak self] _ in
+                Task { @MainActor [weak self] in self?.now = Date() }
+            }
+            return
+        }
         timer = Timer.scheduledTimer(withTimeInterval: demo ? 2.5 : 1.0, repeats: true) { [weak self] _ in
             Task { @MainActor [weak self] in self?.tick() }
         }
@@ -70,14 +114,37 @@ final class SessionStore: ObservableObject {
 
     // MARK: - Registry scanning
 
+    /// A registry entry this old is abandoned, whatever it claims (see
+    /// spec/ASE.md §1 staleness). Harnesses die without emitting `ended`: a
+    /// killed Claude Code leaves `needs_input` in the registry forever, so the
+    /// rail accumulates ghost tiles asking for input nobody can give — and a
+    /// permanent amber rim, which is exactly the boy-who-cried-wolf failure the
+    /// design is meant to avoid. Anything staler than this is treated as ended.
+    static let abandonedAfter: TimeInterval = 6 * 3600
+
     private func scan() {
         guard let names = try? FileManager.default.contentsOfDirectory(atPath: sessionsDir.path) else { return }
         var changed = false
+        var seen = Set<String>()
         for name in names.sorted() where name.hasSuffix(".json") {
             let url = sessionsDir.appendingPathComponent(name)
             guard let data = try? Data(contentsOf: url),
-                  let f = try? JSONDecoder().decode(SessionFile.self, from: data) else { continue }
+                  var f = try? JSONDecoder().decode(SessionFile.self, from: data) else { continue }
+            seen.insert(f.session)
+            if let ts = ISODate.parse(f.ts), now.timeIntervalSince(ts) > Self.abandonedAfter,
+               f.event != .ended {
+                f = f.replacingEvent(.ended, summary: "abandoned (no events for 6h)")
+            }
             if apply(f) { changed = true }
+        }
+        // A registry file that DISAPPEARED is a session that is over: retention
+        // cleanup, `rm`, or a wiped ~/.agents. Nothing else noticed removals, so
+        // a tile deleted from the registry sat on the rail until the app was
+        // restarted. (Registry writes are tmp+rename per spec, so a file is
+        // never transiently absent — a miss here is always a real deletion.)
+        for slot in slots where slot.file != nil && !seen.contains(slot.id) {
+            if let gone = slot.file?.replacingEvent(.ended, summary: "registry entry removed"),
+               apply(gone) { changed = true }
         }
         if pruneEnded() { changed = true }
         evaluateQueueClear()
