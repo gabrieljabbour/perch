@@ -134,9 +134,36 @@ Two host/process gotchas that silently disabled the whole liveness path:
 prints `s004` for `/dev/ttys004`, and `ProcessInfo.hostName` differs from `hostname`
 in case and domain — so compare short names case-insensitively.
 
+## Per-session icons (Phase 2)
+
+Right-click (or ⌃-click) any tile or signal row → a real `NSMenu`: pick an SF Symbol
+or an emoji, clear it, and triage a waiting session. That menu is the home for every
+future per-session setting — there is no settings window and no Dock icon, and
+right-click cannot fire by accident while hovering.
+
+- **Keyed by `cwd`, then project, then agent — never the session id.** Session uuids
+  are per-run, so an icon keyed to one would evaporate the next time you start that
+  agent, which is the opposite of what an icon is for.
+- **`Prefs.swift`** → `~/Library/Application Support/Perch/prefs.json`, tmp+rename,
+  fail-open. `PERCH_PREFS` redirects it, so checks never touch real preferences.
+- **A custom icon never overrides a state that needs you.** It replaces the glyph only
+  for `working`/`idle`/`done`/`spawned`/`ended`; for `needs_input`/`blocked`/`failed`
+  the state glyph wins and the icon demotes to an 8pt corner pip. Otherwise
+  DESIGN-V2's "colour never carries meaning alone, glyph + hue pair" breaks at exactly
+  the moment it matters.
+- **Never auto-assign** an icon guessed from a project name: that is Perch deciding,
+  and a wrong guess is worse than a blank tile.
+- The menu must be an `NSMenu`, not SwiftUI's `.contextMenu`: an open menu swallows
+  mouse-moved events while hover keeps polling at 15Hz, so the island would collapse
+  out from under its own menu. `NSMenuDelegate` gives the open/close callbacks that
+  drive `store.islandPinned`; SwiftUI's context menu gives no such signal.
+  `perch-check`'s `no-pin` fails if a pin ever sticks.
+
 ## Known limits (next up, in order)
 1. Focus is untested against iTerm2/tmux on this machine (Apple Terminal only so
    far), and the first attempt needs the macOS Automation permission.
 2. Stale detection only for `working` (idle has no freshness window).
-3. Spotlight cards capture keyboard Esc nowhere (no key handling yet).
+3. Emoji choice is a curated set, not free text: an accessory app cannot pop a
+   focused text field without activating itself and stealing focus.
+4. Spotlight cards capture keyboard Esc nowhere (no key handling yet).
 4. No quit affordance — kill the process (`pkill Perch`) for now.

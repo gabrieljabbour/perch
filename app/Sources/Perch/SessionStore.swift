@@ -23,6 +23,11 @@ final class SessionStore: ObservableObject {
     /// island's rect is invariant while this changes.
     @Published var hoveredSlotID: String?
 
+    /// True while a context menu is open. An open NSMenu swallows mouse-moved events
+    /// but the hover poll keeps running, so without this the island collapses out from
+    /// under its own menu.
+    @Published var islandPinned = false
+
     /// What the last click at a terminal accomplished, shown in the keel for a few
     /// seconds. A jump affordance that silently does nothing is the trust-collapse
     /// failure this product exists to avoid, so every outcome — including "I only

@@ -12,6 +12,7 @@ struct TileView: View {
     let onTap: () -> Void
     let consumeEmphasis: () -> Void
 
+    @ObservedObject private var prefs = Prefs.shared
     @State private var scale: CGFloat = 1.0
     @State private var flash: Double = 0.0
 
@@ -71,9 +72,24 @@ struct TileView: View {
                         .rotationEffect(.degrees(-90))
                 }
             }
-            Image(systemName: Self.symbol(for: f))
-                .font(.system(size: 11, weight: .semibold))
-                .foregroundStyle(.white)
+            // A custom icon replaces the state glyph ONLY for calm states. For
+            // needs_input / blocked / failed the state glyph always wins and the
+            // custom icon demotes to a corner pip — otherwise DESIGN-V2's rule that
+            // "colour never carries meaning alone; glyph + hue pair" breaks at exactly
+            // the moment it matters, which is when something needs you.
+            let custom = prefs.icon(for: f)
+            let stateOwnsGlyph = [.needsInput, .blocked, .failed].contains(f.event)
+            if let custom, !stateOwnsGlyph {
+                customIcon(custom, size: 12)
+            } else {
+                Image(systemName: Self.symbol(for: f))
+                    .font(.system(size: 11, weight: .semibold))
+                    .foregroundStyle(.white)
+            }
+            if let custom, stateOwnsGlyph {
+                customIcon(custom, size: 8)
+                    .offset(x: -8, y: 8)          // bottom-left pip
+            }
             if f.event == .done {
                 Circle()
                     .fill(Color(red: 0.2, green: 0.85, blue: 0.45))
@@ -82,6 +98,17 @@ struct TileView: View {
             }
         }
         .opacity(f.event == .ended ? 0.5 : (slot.isStaleWorking ? 0.45 : 1.0))
+    }
+
+    @ViewBuilder
+    private func customIcon(_ icon: Prefs.Icon, size: CGFloat) -> some View {
+        if let symbol = icon.symbol, !symbol.isEmpty {
+            Image(systemName: symbol)
+                .font(.system(size: size, weight: .semibold))
+                .foregroundStyle(.white)
+        } else if let emoji = icon.emoji, !emoji.isEmpty {
+            Text(emoji).font(.system(size: size))
+        }
     }
 
     private func waitSeconds(_ f: SessionFile) -> TimeInterval {

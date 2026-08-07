@@ -84,7 +84,8 @@ design itself supersedes them where they differ.
 - **Hover a session row → show that session in more depth.** Progressive
   disclosure inside the expanded state, without becoming a second information
   surface (DESIGN-V2: one surface at a time).
-- **Click an agent's square → open that actual terminal tab/window.** Currently
+- ~~**Click an agent's square → open that actual terminal tab/window.**~~ DONE
+  2026-08-07 (ASE v1.1 `handle` + `Focus.swift`). Original notes: Currently
   "open session" is a stub that prints the cwd. Real focus-switching is
   per-terminal work: iTerm2 has a scripting API, Apple Terminal has AppleScript,
   VS Code/Cursor have URL schemes, tmux needs `switch-client`. The ASE registry
@@ -92,9 +93,8 @@ design itself supersedes them where they differ.
   (tty/pane/window id) added to `spec/ASE.md` v1.1, and emitters need to report it.
   **This is the highest-value item in the whole backlog** — it turns Perch from a
   status display into a navigation tool.
-- **Customisable per-session icons.** Let the user pick what represents each
-  terminal session. Needs a persisted preference store (none exists yet) keyed by
-  project or cwd, plus an icon picker somewhere.
+- ~~**Customisable per-session icons.**~~ DONE 2026-08-07: `Prefs.swift` +
+  right-click `NSMenu`, keyed by cwd. See NOTES "Per-session icons (Phase 2)".
 
 ## 3. Placement and multi-monitor
 

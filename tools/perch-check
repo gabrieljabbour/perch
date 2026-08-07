@@ -47,6 +47,7 @@ import time
 REPO = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
 BINARY = os.path.join(REPO, "app", ".build", "debug", "Perch")
 PROBE = "/tmp/perch-probe.jsonl"
+PREFS = "/tmp/perch-prefs-check.json"
 
 # Slot layouts worth checking. The interesting axis is WHERE the waiting tile
 # sits: the lean is ±4° for off-centre needs and 0 dead centre, and the clipping
@@ -191,7 +192,7 @@ def run_scenario(name, spec, res, verbose=False, keep=False):
         os.unlink(PROBE)
     open(PROBE, "w").close()
 
-    env = dict(os.environ, PERCH_SCENARIO=spec, PERCH_PROBE=PROBE)
+    env = dict(os.environ, PERCH_SCENARIO=spec, PERCH_PROBE=PROBE, PERCH_PREFS=PREFS)
     proc = subprocess.Popen([BINARY], env=env,
                             stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
     try:
@@ -344,6 +345,10 @@ def run_scenario(name, spec, res, verbose=False, keep=False):
                       not (tail[-1].get("hoveredSlotID") if tail else None),
                       "last record hoveredSlotID=%s"
                       % (tail[-1].get("hoveredSlotID") if tail else "n/a"))
+            pins = [r for r in read_probe(PROBE) if r.get("pinned")]
+            res.check(name, "no-pin", not pins,
+                      "%d records with the island pinned open (expected 0 outside a "
+                      "context menu)" % len(pins))
             res.check(name, "no-reexpand",
                       not any(r["expanded"] for r in
                               [x for x in same_screen(after_out, screen)
@@ -362,6 +367,50 @@ def run_scenario(name, spec, res, verbose=False, keep=False):
                 proc.kill()
 
 
+def icon_noop(res):
+    """Same scenario, with and without a custom icon: identical island geometry.
+
+    Icons are the first thing in this app that a user can change, so they are the
+    first thing that could accidentally reach panelHeight(). Nothing in the sizing
+    path reads Prefs today; this is what notices if that stops being true.
+    """
+    spec = "needs_input,working,idle,working"
+    rects = {}
+    for label, prefs in (("plain", {}),
+                         ("iconed", {"v": 1, "icons": {
+                             "project:perch-app": {"emoji": "\U0001F525"},
+                             "project:aunt-site": {"symbol": "flask.fill"},
+                             "project:tax-bot": {"symbol": "banknote.fill"}}})):
+        subprocess.run(["pkill", "-f", ".build/debug/Perch"], capture_output=True)
+        time.sleep(0.8)
+        with open(PREFS, "w") as f:
+            json.dump(prefs, f)
+        if os.path.exists(PROBE):
+            os.unlink(PROBE)
+        open(PROBE, "w").close()
+        env = dict(os.environ, PERCH_SCENARIO=spec, PERCH_PROBE=PROBE, PERCH_PREFS=PREFS)
+        proc = subprocess.Popen([BINARY], env=env,
+                                stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
+        try:
+            warp(*away_cursor_target())
+            time.sleep(2.0)
+            recs = [r for r in read_probe(PROBE) if r["kind"] == "relayout"]
+            rects[label] = None
+            if recs:
+                r = recs[-1]["islandRect"]
+                rects[label] = (round(r["w"]), round(r["h"]),
+                                round(r["x"]), round(r["y"]))
+        finally:
+            proc.terminate()
+            try:
+                proc.wait(timeout=3)
+            except Exception:
+                proc.kill()
+    res.check("icons", "icon-noop",
+              rects.get("plain") is not None and rects["plain"] == rects["iconed"],
+              "island %s without icons, %s with" % (rects.get("plain"), rects.get("iconed")))
+
+
 def main():
     ap = argparse.ArgumentParser(description=__doc__.split("\n")[0])
     ap.add_argument("--scenario", help="run one ad-hoc scenario spec")
@@ -378,6 +427,8 @@ def main():
     res = Result()
     for name, spec in todo:
         run_scenario(name, spec, res, verbose=args.verbose, keep=args.keep)
+    if not args.scenario:
+        icon_noop(res)
     code = res.report()
     if code:
         print("\nFailing checks describe the DRAWN result, not the source. "

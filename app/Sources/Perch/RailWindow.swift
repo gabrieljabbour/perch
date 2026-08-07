@@ -338,6 +338,7 @@ struct RailView: View {
                     // The lean: the head of the queue — or whatever the cursor is on
                     // — leans 2pt out of the wall. It moves into the capsule's 6pt
                     // padding, so unlike rotating the capsule it can never clip.
+                    .overlay(SessionContextMenu(slot: slot, store: store))
                     .offset(x: (hovered || slot.id == leaning) ? -2 : 0)
                     .animation(.easeInOut(duration: 0.2), value: hovered)
                     .animation(.easeInOut(duration: 0.25), value: leaning)
@@ -371,6 +372,7 @@ struct RailView: View {
                         highlighted: store.hoveredSlotID == slot.id,
                         onTap: { onTap(slot) }
                     )
+                    .overlay(SessionContextMenu(slot: slot, store: store))
                 }
             }
             if extras > 0 {
@@ -824,6 +826,7 @@ final class RailWindow {
             "overflow": overflow(islandWidth: islandW, islandHeight: islandH,
                                  panel: f.size, stretch: 1.08),
             "hoveredSlotID": store.hoveredSlotID ?? NSNull(),
+            "pinned": store.islandPinned,
             "tileColumn": ["x": islandRect.maxX - RailWindow.railStripW,
                            "y": islandRect.minY, "w": RailWindow.railStripW,
                            "h": islandRect.height],
@@ -898,7 +901,7 @@ final class RailWindow {
                 fflush(stdout)
             }
         }
-        if inside {
+        if inside || store.islandPinned {
             collapseAt = nil
             if !store.islandExpanded { store.islandExpanded = true }
         } else if store.islandExpanded {
