@@ -17,9 +17,11 @@ purple sparkle = spawned · 50% dimmed = ended (fades to a gap after 10s) ·
 
 ## Cards
 - `needs_input` med/high → card slides out left of the rail (max 3, extras queued).
-- **Open session**: v1 stub — prints the target cwd to the launching terminal.
+- **Open session**: focuses the real terminal via `Focus.swift` (see Phase 1 below).
 - **Snooze 15m** / **Dismiss**: hides the card; the amber tile stays (that's the queue).
-- Tap any rail tile → spotlight card (read-only if the session isn't waiting).
+- Tap any rail tile or signal row → focuses that terminal. (The read-only spotlight
+  card is gone: the keel answers "what is this?" on hover, so the card would have been
+  a second answer to one question. One gesture, one meaning.)
 - Focus is never stolen: cards never move the cursor or switch apps.
 
 ## Hook up real agents
@@ -53,10 +55,11 @@ owns, and skips Claude Code by default.
 - Eyes: blink (2.6–6.5s), idle saccades (never toward the wallpaper), pupil
   cursor-tracking within ~400px, dilation while anything is queued, sleep
   after 5min all-quiet, instant wake on any state change.
-- Lean: island tips ±4° toward the top waiting tile (collapsed only).
-- Hover expansion (36→260pt): up to 5 signal rows (project, verbatim ask,
-  live wait time), "N more waiting", hairline, quiet roster chips. Cards hide
-  while expanded (one information surface at a time); 250ms collapse grace.
+- Lean: SUPERSEDED — the capsule cannot rotate while welded to the bezel without
+  clipping, so the head of the queue leans 2pt out of the wall instead.
+- Hover expansion — SUPERSEDED by docs/DESIGN-EXPANDED.md (36→296pt, the tile
+  column stays pinned, the quiet roster is gone, a 2-line keel replaces the
+  footer). Cards still hide while expanded; 250ms collapse grace.
 - Queue-clear celebration: happy-arc eyes + 1.08 vertical stretch, ≤900ms,
   once per drain, `PERCH_FESTIVITY=off` kills it.
 - Island-wide motion budget: max one emphasis pulse per 2s (in SessionStore).
@@ -132,7 +135,8 @@ prints `s004` for `/dev/ttys004`, and `ProcessInfo.hostName` differs from `hostn
 in case and domain — so compare short names case-insensitively.
 
 ## Known limits (next up, in order)
-1. Open session = log stub, not real terminal focus (iTerm2 integration next).
+1. Focus is untested against iTerm2/tmux on this machine (Apple Terminal only so
+   far), and the first attempt needs the macOS Automation permission.
 2. Stale detection only for `working` (idle has no freshness window).
 3. Spotlight cards capture keyboard Esc nowhere (no key handling yet).
 4. No quit affordance — kill the process (`pkill Perch`) for now.
