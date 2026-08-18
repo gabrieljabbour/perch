@@ -196,10 +196,18 @@ button { color: inherit; }
 }
 .cube:hover, .cube[aria-current="true"] { transform: translateX(-2px); filter: brightness(1.12); }
 .cube.needs { background: var(--needs); color: #5d4700; }
-.cube.working { border: 1px solid rgba(67,140,255,.52); background: #273a58; }
+.cube.working {
+  background: linear-gradient(135deg, #368cff, #7654ed, #368cff);
+  background-size: 220% 220%;
+  animation: workBreath 3.2s ease-in-out infinite;
+}
 .cube.ready { background: #62676e; }
-.cube.done { background: #28543b; }
-.cube.problem { background: #b24f38; }
+.cube.done { background: #37a963; }
+.cube.problem { background: #d05a3e; }
+@keyframes workBreath {
+  0%, 100% { background-position: 0% 50%; box-shadow: 0 0 0 rgba(54,140,255,0); }
+  50% { background-position: 100% 50%; box-shadow: 0 0 11px rgba(118,84,237,.36); }
+}
 .brand-mark {
   display: inline-grid;
   place-items: center;
@@ -209,41 +217,31 @@ button { color: inherit; }
   font-weight: 800;
   line-height: 1;
 }
-.brand-mark.claude { font-size: 13px; transform: rotate(5deg); }
+.brand-mark.claude { color: white; }
 .brand-mark.codex img { display: block; width: 14px; height: 14px; }
 .brand-mark.amplifier { font-family: ui-rounded, "SF Pro Rounded", sans-serif; font-size: 11px; font-weight: 900; }
-.cube-status { font-size: 12px; font-weight: 900; }
-.cube.needs > .brand-mark,
-.cube.problem > .brand-mark {
-  position: absolute;
-  left: 1px;
-  bottom: 1px;
-  min-width: 7px;
-  font-size: 6px;
-  opacity: .68;
+.clawd {
+  position: relative;
+  display: block;
+  width: 16px;
+  height: 12px;
+  background: currentColor;
+  clip-path: polygon(14% 0,86% 0,86% 25%,100% 25%,100% 61%,86% 61%,86% 76%,79% 76%,79% 100%,68% 100%,68% 76%,38% 76%,38% 100%,27% 100%,27% 76%,14% 76%,14% 61%,0 61%,0 25%,14% 25%);
 }
+.clawd i {
+  position: absolute;
+  left: 4px;
+  top: 3px;
+  width: 2px;
+  height: 3px;
+  background: #202327;
+  box-shadow: 6px 0 #202327;
+}
+.cube.needs > .brand-mark { color: #544000; }
 .cube.needs > .brand-mark.codex img,
-.row-glyph.needs > .brand-mark.codex img { filter: brightness(0); }
+.row-glyph.needs > .brand-mark.codex img { filter: brightness(0); opacity: .72; }
 .cube.ready > .brand-mark,
 .row-glyph.ready > .brand-mark { opacity: .7; }
-.state-badge {
-  position: absolute;
-  right: -3px;
-  top: -3px;
-  width: 10px;
-  height: 10px;
-  display: grid;
-  place-items: center;
-  border: 1px solid #111315;
-  border-radius: 50%;
-  color: white;
-  font-size: 7px;
-  font-weight: 900;
-  line-height: 1;
-}
-.state-badge.working { background: #438cff; }
-.state-badge.ready { background: #777d85; font-size: 8px; }
-.state-badge.done { background: #4ac878; color: #10351e; }
 
 .surface-header {
   height: 30px;
@@ -309,12 +307,9 @@ button { color: inherit; }
   font-weight: 800;
 }
 .row-glyph.needs { color: #5d4700; background: var(--needs); }
-.row-glyph.working { border: 1px solid rgba(67,140,255,.52); background: #273a58; }
-.row-glyph.done { background: #28543b; }
-.row-glyph.problem { background: #b24f38; }
-.row-glyph.needs > .brand-mark,
-.row-glyph.problem > .brand-mark { position: absolute; left: 1px; bottom: 1px; min-width: 6px; font-size: 5px; opacity: .66; }
-.row-status { font-size: 10px; font-weight: 900; }
+.row-glyph.working { background: linear-gradient(135deg, #368cff, #7654ed); }
+.row-glyph.done { background: #37a963; }
+.row-glyph.problem { background: #d05a3e; }
 .row-main { min-width: 0; display: grid; gap: 2px; }
 .row-titleline { min-width: 0; display: flex; align-items: baseline; gap: 6px; }
 .row-title { overflow: hidden; text-overflow: ellipsis; font-size: 11px; font-weight: 700; }
@@ -339,7 +334,8 @@ button { color: inherit; }
 .detail-meta .folder { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
 .agent-chip { flex: none; display: inline-flex; align-items: center; gap: 3px; padding: 3px 6px; border-radius: 99px; background: rgba(255,255,255,.07); color: rgba(255,255,255,.7); }
 .agent-chip .brand-mark { min-width: 9px; font-size: 9px; }
-.agent-chip .brand-mark.claude { font-size: 10px; }
+.agent-chip .brand-mark.claude .clawd { width: 11px; height: 8px; }
+.agent-chip .brand-mark.claude .clawd i { left: 3px; top: 2px; width: 1.5px; height: 2px; box-shadow: 4px 0 #202327; }
 .agent-chip .brand-mark.codex img { width: 10px; height: 10px; }
 .status-card {
   display: grid;
@@ -409,6 +405,7 @@ button { color: inherit; }
 .toast.visible { opacity: 1; transform: translate(-50%, 0); }
 @media (prefers-reduced-motion: reduce) {
   *, *::before, *::after { transition-duration: 0.001ms !important; }
+  .cube.working { animation: none; }
 }
 @media (max-height: 610px) {
   .perch { top: 28px; }

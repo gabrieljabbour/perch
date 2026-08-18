@@ -40,7 +40,7 @@ function agentKey(agent) {
 
 function agentMark(agent) {
   const marks = {
-    claude: "✳",
+    claude: '<span class="clawd" aria-hidden="true"><i></i></span>',
     codex: '<img src="assets/openai-blossom.svg" alt="" />',
     amplifier: "A",
     other: "·",
@@ -56,18 +56,6 @@ function updatedText(age) {
   return age === "now" ? "updated now" : `updated ${age} ago`;
 }
 
-function dominantSymbol(session) {
-  if (session.needsAction) return "✓";
-  if (session.state === "problem") return "×";
-  return "";
-}
-
-function stateBadge(session) {
-  const badges = { working: "↯", ready: "☾", done: "✓" };
-  const symbol = badges[session.state];
-  return symbol ? `<span class="state-badge ${session.state}" aria-hidden="true">${symbol}</span>` : "";
-}
-
 function renderRail() {
   cubeList.innerHTML = sessions.map((session) => `
     <button class="cube ${session.state}" type="button" data-session-id="${escapeHTML(session.id)}"
@@ -75,8 +63,6 @@ function renderRail() {
       aria-current="${selectedID === session.id ? "true" : "false"}"
       title="${escapeHTML(session.agent)} · ${escapeHTML(session.name)} · ${escapeHTML(session.status)}">
       ${brandMark(session)}
-      ${dominantSymbol(session) ? `<span class="cube-status" aria-hidden="true">${dominantSymbol(session)}</span>` : ""}
-      ${stateBadge(session)}
     </button>
   `).join("");
   cubeList.querySelectorAll(".cube").forEach((button) => {
@@ -90,7 +76,7 @@ function renderRail() {
 function row(session) {
   return `
     <button class="session-row" type="button" data-session-id="${escapeHTML(session.id)}">
-      <span class="row-glyph ${session.state}" aria-hidden="true">${brandMark(session)}${dominantSymbol(session) ? `<span class="row-status">${dominantSymbol(session)}</span>` : ""}${stateBadge(session)}</span>
+      <span class="row-glyph ${session.state}" aria-hidden="true">${brandMark(session)}</span>
       <span class="row-main">
         <span class="row-titleline"><span class="row-title">${escapeHTML(session.name)}</span><span class="row-agent">${escapeHTML(session.agent)}</span></span>
         <span class="row-summary">${escapeHTML(session.summary)}</span>
