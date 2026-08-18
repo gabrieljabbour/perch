@@ -81,6 +81,8 @@ struct TileView: View {
             let stateOwnsGlyph = [.needsInput, .blocked, .failed].contains(f.event)
             if let custom, !stateOwnsGlyph {
                 customIcon(custom, size: 12)
+            } else if !stateOwnsGlyph {
+                AgentMarkView(agent: f.agent, size: 13)
             } else {
                 Image(systemName: Self.symbol(for: f))
                     .font(.system(size: 11, weight: .semibold))
@@ -89,6 +91,9 @@ struct TileView: View {
             if let custom, stateOwnsGlyph {
                 customIcon(custom, size: 8)
                     .offset(x: -8, y: 8)          // bottom-left pip
+            } else if stateOwnsGlyph {
+                AgentMarkView(agent: f.agent, size: 7)
+                    .offset(x: -8, y: 8)
             }
             if f.event == .done {
                 Circle()

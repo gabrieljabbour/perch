@@ -48,7 +48,7 @@ enum SessionDisplayState: Equatable {
         }
     }
 
-    /// Compact text used in cards and, later, the unified detail surface.
+    /// Compact text shared by the overview and unified detail surface.
     var statusLabel: String {
         switch self {
         case .starting: return "starting"
@@ -72,7 +72,7 @@ enum SessionDisplayState: Equatable {
 }
 
 /// Honest, human-friendly labels derived only from fields ASE actually reports.
-/// Keeping this translation in one place prevents the rail and cards from slowly
+/// Keeping this translation in one place prevents the rail surfaces from slowly
 /// developing different names for the same session.
 enum SessionPresentation {
     static func displayState(for slot: Slot) -> SessionDisplayState {

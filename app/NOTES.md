@@ -15,16 +15,15 @@ red hand = blocked · green ✓ (+dot) = done · red ✗ (flashes once) = failed
 purple sparkle = spawned · 50% dimmed = ended (fades to a gap after 10s) ·
 45% dimmed working = stale (>90s without an event — don't fully trust it)
 
-## Cards
-- `needs_input` med/high → card slides out left of the rail (max 3, extras queued).
-- **Open session**: focuses the real terminal via `Focus.swift` (see Phase 1 below).
-- **Snooze 15m** / **Dismiss**: hides the card; the amber tile stays (that's the queue).
-- Click any rail tile or signal row → opens a compact session card with status,
-  agent, folder, status, summary freshness, and an explicit **Open Session** button.
-  Presentation fallbacks live in `SessionPresentation.swift`; they never invent
-  state that ASE did not report. The focus jump happens only
-  from that button, so inspecting a cube cannot accidentally switch applications.
-- Focus is never stolen: cards never move the cursor or switch apps.
+## Unified surface
+- Hovering Perch shows the grouped session overview inside the notch.
+- Click a cube or overview row to pin that session's detail; leaving the notch no
+  longer collapses it while you move to an action.
+- **Open session** focuses the real terminal via `Focus.swift` (see Phase 1 below).
+- **Snooze 15m** / **Dismiss** act on a waiting session inside the same surface.
+- **Rename** stores a one-word alias keyed by cwd/project/agent, never session id.
+- Presentation fallbacks live in `SessionPresentation.swift`; they never invent
+  state that ASE did not report. Inspecting a cube never changes applications.
 
 ## Hook up real agents
 ```bash
@@ -46,7 +45,8 @@ owns, and skips Claude Code by default.
 
 ## Reading order
 `SessionStore.swift` (state engine + demo driver) → `RailWindow.swift` (rail chrome) →
-`TileView.swift` (24px tiles) → `CardPanel.swift` (triage) → `AppDelegate.swift` (wiring).
+`UnifiedOverviewView.swift` / `UnifiedDetailView.swift` (one surface) →
+`TileView.swift` (24px tiles) → `AppDelegate.swift` (wiring).
 
 ## v2 (built Aug 6)
 - Needs-type split: confirm (amber ✓-circle) vs question (deep-amber ?) via
@@ -175,5 +175,4 @@ right-click cannot fire by accident while hovering.
 2. Stale detection only for `working` (idle has no freshness window).
 3. Emoji choice is a curated set, not free text: an accessory app cannot pop a
    focused text field without activating itself and stealing focus.
-4. Spotlight cards capture keyboard Esc nowhere (no key handling yet).
 4. No quit affordance — kill the process (`pkill Perch`) for now.

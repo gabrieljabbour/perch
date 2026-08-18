@@ -161,78 +161,13 @@ struct EyesView: View {
     }
 }
 
-// MARK: - Expanded content (hover)
-
-/// One signal row: state chip, project, verbatim ask, live wait time.
-/// Tap opens the spotlight card (which carries the triage verbs).
-private struct SignalRow: View {
-    let slot: Slot
-    let now: Date
-    var highlighted: Bool = false
-    let onTap: () -> Void
-
-    var body: some View {
-        HStack(spacing: 8) {
-            if let f = slot.file {
-                ZStack {
-                    RoundedRectangle(cornerRadius: 5)
-                        .fill(TileView.color(for: f))
-                        .frame(width: 18, height: 18)
-                    Image(systemName: TileView.symbol(for: f))
-                        .font(.system(size: 9, weight: .semibold))
-                        .foregroundStyle(.white)
-                }
-                .frame(width: 18, height: 18)
-                VStack(alignment: .leading, spacing: 2) {
-                    HStack(spacing: 4) {
-                        Text(SessionPresentation.projectName(project: f.project, cwd: f.cwd))
-                            .font(.system(size: 11, weight: .semibold))
-                            .foregroundStyle(.white.opacity(0.92))
-                            .lineLimit(1)
-                        Spacer(minLength: 4)
-                        Text(SessionPresentation.agentName(f.agent))
-                            .font(.system(size: 9, weight: .medium))
-                            .foregroundStyle(.white.opacity(0.46))
-                            .lineLimit(1)
-                        Text(waitText(f))
-                            .font(.system(size: 10).monospacedDigit())
-                            .foregroundStyle(.secondary)
-                    }
-                    // Two lines: the extra height the expansion now grows into
-                    // is spent showing more of the actual question.
-                    Text(SessionPresentation.summary(f.summary, event: f.event))
-                        .font(.system(size: 11))
-                        .foregroundStyle(.white.opacity(0.72))
-                        .lineLimit(2)
-                        .fixedSize(horizontal: false, vertical: true)
-                }
-            }
-        }
-        .frame(height: RailWindow.expandedRowH - RailWindow.sectionGap, alignment: .top)
-        .padding(.horizontal, 4)
-        .background(
-            RoundedRectangle(cornerRadius: 6)
-                .fill(Color.white.opacity(highlighted ? 0.06 : 0))
-        )
-        .contentShape(Rectangle())
-        .onTapGesture(perform: onTap)
-    }
-
-    private func waitText(_ f: SessionFile) -> String {
-        guard let t = ISODate.parse(f.ts) else { return "" }
-        let s = max(0, now.timeIntervalSince(t))
-        if s < 60 { return "<1m" }
-        if s < 3600 { return "\(Int(s / 60))m" }
-        return "\(Int(s / 3600))h\(Int(s.truncatingRemainder(dividingBy: 3600) / 60))m"
-    }
-}
-
 // MARK: - Rail view (collapsed tiles <-> expanded hover state)
 
 struct RailView: View {
     @ObservedObject var store: SessionStore
     @ObservedObject var eyes: EyeModel
-    let onTap: (Slot) -> Void
+    @ObservedObject var interaction: PerchInteractionCoordinator
+    let onOpen: (Slot) -> Void
 
     @State private var stretchY: CGFloat = 1.0
 
@@ -241,7 +176,7 @@ struct RailView: View {
     }
 
     var body: some View {
-        let expanded = store.islandExpanded
+        let expanded = interaction.state != .collapsed
         let islandW = expanded ? RailWindow.expandedWidth : RailWindow.collapsedWidth
         let islandH = RailWindow.panelHeight(
             slotCount: store.slots.count,
@@ -324,6 +259,11 @@ struct RailView: View {
         let leaning = store.attentionQueue.first?.id
         return VStack(spacing: RailWindow.eyeGap) {
             EyesView(eyes: eyes)
+                .contentShape(Rectangle())
+                .onTapGesture {
+                    interaction.pin()
+                    syncExpansion()
+                }
             VStack(spacing: RailWindow.tileGap) {
                 ForEach(store.slots) { slot in
                     let hovered = store.hoveredSlotID == slot.id
@@ -331,7 +271,10 @@ struct RailView: View {
                         slot: slot,
                         now: store.now,
                         queued: queuedIDs.contains(slot.id),
-                        onTap: { onTap(slot) },
+                        onTap: {
+                            interaction.select(slot.id)
+                            syncExpansion()
+                        },
                         consumeEmphasis: { store.consumeEmphasis(slot.id) }
                     )
                     .overlay(
@@ -354,43 +297,59 @@ struct RailView: View {
         .frame(width: RailWindow.collapsedWidth, alignment: .top)
     }
 
-    // MARK: The rows — what needs you, plus the keel
+    // MARK: The unified surface — overview, pinned detail, and rename
 
     private var rows: some View {
-        let queue = store.attentionQueue
-        let signal = Array(queue.prefix(5))
-        let extras = queue.count - signal.count
-        return VStack(alignment: .leading, spacing: RailWindow.sectionGap) {
-            if signal.isEmpty {
-                Text("nothing needs you")
-                    .font(.system(size: 11))
-                    .foregroundStyle(.white.opacity(0.5))
-                    .frame(maxWidth: .infinity, alignment: .center)
-                    .frame(height: RailWindow.expandedRowH - RailWindow.sectionGap)
-            } else {
-                ForEach(signal) { slot in
-                    SignalRow(
+        Group {
+            switch interaction.state {
+            case let .pinnedDetail(id), let .rename(id):
+                if let slot = store.slots.first(where: { $0.id == id }), slot.file != nil {
+                    UnifiedDetailView(
                         slot: slot,
                         now: store.now,
-                        highlighted: store.hoveredSlotID == slot.id,
-                        onTap: { onTap(slot) }
+                        isRenaming: interaction.state == .rename(id),
+                        actionMessage: store.focusMessage,
+                        onBack: {
+                            interaction.back()
+                            syncExpansion()
+                        },
+                        onCollapse: collapse,
+                        onBeginRename: {
+                            interaction.beginRename()
+                            syncExpansion()
+                        },
+                        onCancelRename: {
+                            interaction.cancelRename()
+                            syncExpansion()
+                        },
+                        onSaveRename: { value in
+                            guard let file = slot.file, Prefs.shared.setAlias(value, for: file) else {
+                                return false
+                            }
+                            interaction.finishRename()
+                            syncExpansion()
+                            return true
+                        },
+                        onOpen: { onOpen(slot) },
+                        onSnooze: {
+                            store.snooze(slot.id, seconds: 900)
+                            interaction.back()
+                            syncExpansion()
+                        },
+                        onDismiss: {
+                            store.dismiss(slot.id)
+                            interaction.back()
+                            syncExpansion()
+                        }
                     )
+                } else {
+                    overview(pinned: true)
                 }
+            case .pinnedOverview:
+                overview(pinned: true)
+            case .collapsed, .transientOverview:
+                overview(pinned: false)
             }
-            if extras > 0 {
-                Text("\(extras) more waiting")
-                    .font(.system(size: 10))
-                    .foregroundStyle(.secondary)
-                    .frame(maxWidth: .infinity, alignment: .center)
-                    .frame(height: RailWindow.rosterH)
-            }
-            // Expansion never shrinks the island, so with few signals there is
-            // slack. Push the keel to the bottom edge rather than leaving a hole.
-            Spacer(minLength: 0)
-            Rectangle()
-                .fill(Color.white.opacity(0.12))
-                .frame(height: 0.5)
-            KeelView(store: store)
         }
         .padding(.vertical, RailWindow.padV)
         .padding(.leading, RailWindow.padH + 4)
@@ -406,6 +365,29 @@ struct RailView: View {
         )
     }
 
+    private func overview(pinned: Bool) -> some View {
+        UnifiedOverviewView(
+            sections: SessionOverviewPresentation.sections(for: store.slots),
+            now: store.now,
+            pinned: pinned,
+            onSelect: { slot in
+                interaction.select(slot.id)
+                syncExpansion()
+            },
+            onCollapse: collapse
+        )
+    }
+
+    private func collapse() {
+        interaction.collapse()
+        syncExpansion()
+    }
+
+    private func syncExpansion() {
+        let expanded = interaction.state != .collapsed
+        if store.islandExpanded != expanded { store.islandExpanded = expanded }
+    }
+
     /// Waiting escalation ceiling: steady amber rim at 10min, gentle breathe
     /// at 30min (one breath per 60s). Never red. Never faster.
     private var rimOpacity: Double {
@@ -419,103 +401,6 @@ struct RailView: View {
     }
 }
 
-// MARK: - The keel
-
-/// Two fixed lines at the island's bottom edge: the fleet by default, the hovered
-/// session's detail while the cursor is on a row or a tile. The SAME pixels,
-/// reinterpreted — no popover, no tooltip, no growing row, no second panel.
-///
-/// Its height is CONSTANT (RailWindow.keelH) and nothing about the island's geometry
-/// may depend on which session is hovered. Every layout bug this project has had was
-/// a value that should not have affected layout affecting it; perch-check's
-/// hover-row-static assertion is what keeps that true here.
-private struct KeelView: View {
-    @ObservedObject var store: SessionStore
-
-    var body: some View {
-        VStack(alignment: .leading, spacing: 1) {
-            if let msg = store.focusMessage {
-                // A click's outcome outranks hover detail for a few seconds: it is
-                // the answer to something the user just did.
-                Text(msg)
-                    .lineLimit(2)
-                    .foregroundStyle(.white.opacity(0.72))
-            } else if let slot = hovered, let f = slot.file {
-                Text(detailLine1(f))
-                    .lineLimit(1)
-                    .truncationMode(.head)      // keep the leaf of the path visible
-                Text(detailLine2(f, slot: slot))
-                    .lineLimit(1)
-            } else {
-                Text(fleetLine)
-                    .lineLimit(1)
-                Text(" ")
-            }
-        }
-        .font(.system(size: 10).monospacedDigit())
-        .foregroundStyle(.white.opacity(0.42))
-        .frame(maxWidth: .infinity, alignment: .leading)
-        .frame(height: RailWindow.keelH, alignment: .top)
-    }
-
-    private var hovered: Slot? {
-        guard let id = store.hoveredSlotID else { return nil }
-        return store.slots.first { $0.id == id }
-    }
-
-    private var fleetLine: String {
-        let live = store.liveSlots.count
-        let waiting = store.attentionQueue.count
-        var s = "\(live) agent\(live == 1 ? "" : "s")"
-        s += waiting > 0 ? " · \(waiting) waiting" : " · none waiting"
-        let oldest = store.oldestWait
-        if waiting > 0, oldest > 60 { s += " · oldest \(Int(oldest / 60))m" }
-        return s
-    }
-
-    /// agent · cwd. Only what ASE actually carries — no branch, no token count, no
-    /// "running 12m" (Perch only knows when it first SAW the session, and labelling
-    /// an unknown as a duration is a truthful-state violation).
-    private func detailLine1(_ f: SessionFile) -> String {
-        return "\(SessionPresentation.agentName(f.agent)) · \(SessionPresentation.compactPath(f.cwd))"
-    }
-
-    private func detailLine2(_ f: SessionFile, slot: Slot) -> String {
-        var parts: [String] = []
-        switch SessionPresentation.displayState(for: slot) {
-        case .needsApproval, .needsAnswer:
-            parts.append("waiting \(elapsed(f))")
-            if let a = f.attention {
-                parts.append(a.priority.rawValue)
-                parts.append(a.kind.rawValue)
-            }
-        case .working(let stale):
-            parts.append("working \(elapsed(f))")
-            if stale { parts.append("stale") }
-        case .blocked:  parts.append("blocked \(elapsed(f))")
-        case .failed:   parts.append("failed")
-        case .done:     parts.append("done")
-        case .ready:    parts.append("idle \(elapsed(f))")
-        case .starting: parts.append("spawned")
-        case .ended:    parts.append("ended")
-        }
-        if f.artifact != nil { parts.append("↗") }
-        if let parent = f.parent,
-           let p = store.slots.first(where: { $0.id == parent })?.file {
-            parts.append("↳ \(p.project)")
-        }
-        return parts.joined(separator: " · ")
-    }
-
-    private func elapsed(_ f: SessionFile) -> String {
-        guard let t = ISODate.parse(f.ts) else { return "" }
-        let s = max(0, store.now.timeIntervalSince(t))
-        if s < 60 { return "<1m" }
-        if s < 3600 { return "\(Int(s / 60))m" }
-        return "\(Int(s / 3600))h\(Int(s.truncatingRemainder(dividingBy: 3600) / 60))m"
-    }
-}
-
 // MARK: - Rail window (the island panel)
 
 /// The island: a notch-like capsule fused to the RIGHT screen edge, top
@@ -524,9 +409,9 @@ private struct KeelView: View {
 @MainActor
 final class RailWindow {
     static let collapsedWidth: CGFloat = 36
-    /// 296 = 260 of rows + the 36pt tile strip that now stays pinned at the bezel
-    /// in both states, + an 8pt gutter between them.
-    static let expandedWidth: CGFloat = 296
+    /// 312 = the approved 252pt unified content column, its 16pt inset, the
+    /// 36pt tile strip that stays pinned to the bezel, and an 8pt gutter.
+    static let expandedWidth: CGFloat = 312
     static var railStripW: CGFloat { collapsedWidth }
     static let railGutter: CGFloat = 8
 
@@ -536,18 +421,10 @@ final class RailWindow {
     static let eyeGap: CGFloat = 8
     static let tileH: CGFloat = 24
     static let tileGap: CGFloat = 6
-    static let rosterH: CGFloat = 18
-    static let sectionGap: CGFloat = 6
-    /// Expanded signal rows are taller than v1's: two lines of the verbatim ask
-    /// instead of one truncated line. Real content is what earns the extra height.
+    /// Approximate overview row pitch used only by deterministic hover probes.
     static let expandedRowH: CGFloat = 52
-    /// The keel: two fixed lines at the island's bottom edge (fleet summary, or the
-    /// hovered session's detail). Constant height, so no geometry can depend on what
-    /// the cursor is pointing at.
-    static let keelH: CGFloat = 32
-    /// Expansion always grows DOWNWARD by at least one real row. Not padding: the
-    /// always-present keel occupies exactly this.
-    static var minGrow: CGFloat { sectionGap + keelH }
+    /// Expansion always grows downward enough to read as a real surface change.
+    static let minGrow: CGFloat = 38
 
     // MARK: Motion policy
 
@@ -582,6 +459,7 @@ final class RailWindow {
     private weak var store: SessionStore?
     private var cancellables = Set<AnyCancellable>()
     let eyes = EyeModel()
+    let interaction = PerchInteractionCoordinator()
 
     private var hoverTimer: Timer?
     private var collapseAt: Date?
@@ -617,10 +495,7 @@ final class RailWindow {
         }
     }
 
-    /// Island top edge in screen coords - cards anchor to this.
-    var onLayout: ((CGFloat) -> Void)?
-
-    init(store: SessionStore, onTap: @escaping (Slot) -> Void) {
+    init(store: SessionStore) {
         self.store = store
         self.pinnedScreen = RailWindow.pickScreen()
         let islandPanel = IslandPanel(
@@ -636,7 +511,12 @@ final class RailWindow {
         panel.backgroundColor = .clear
         panel.hasShadow = false
         panel.ignoresMouseEvents = false
-        let host = NSHostingView(rootView: RailView(store: store, eyes: eyes, onTap: onTap))
+        let host = NSHostingView(rootView: RailView(
+            store: store,
+            eyes: eyes,
+            interaction: interaction,
+            onOpen: { [weak self] slot in self?.open(slot) }
+        ))
         // Belt and braces with RailView's flexible frame: an empty sizingOptions
         // set means the hosting view never propagates a content size to the
         // window, so relayout() is the only thing that can move the island.
@@ -654,6 +534,11 @@ final class RailWindow {
                   let slot = self.store?.slots.first(where: { $0.id == id }),
                   let store = self.store else { return }
             SessionMenu.show(for: slot, store: store, at: location, in: self.panel)
+        }
+        islandPanel.onEscape = { [weak self] in
+            guard let self else { return }
+            self.interaction.escape()
+            self.syncExpansion()
         }
 
         eyes.islandCenterProvider = { [weak self] in
@@ -703,6 +588,20 @@ final class RailWindow {
             .removeDuplicates()
             .receive(on: RunLoop.main)
             .sink { [weak self] _ in self?.relayout() }
+            .store(in: &cancellables)
+
+        interaction.$state
+            .removeDuplicates()
+            .receive(on: RunLoop.main)
+            .sink { [weak self] state in
+                guard let self else { return }
+                self.syncExpansion()
+                if case .rename = state {
+                    self.panel.makeKeyAndOrderFront(nil)
+                } else if self.panel.isKeyWindow {
+                    self.panel.resignKey()
+                }
+            }
             .store(in: &cancellables)
 
         // Hovering a row or tile changes no geometry, so it produces no relayout —
@@ -914,14 +813,16 @@ final class RailWindow {
                 fflush(stdout)
             }
         }
-        if inside || store.islandPinned {
+        if inside || store.islandPinned || interaction.state.isPinned {
             collapseAt = nil
-            if !store.islandExpanded { store.islandExpanded = true }
+            if inside { interaction.hoverEntered() }
+            syncExpansion()
         } else if store.islandExpanded {
             if collapseAt == nil { collapseAt = Date().addingTimeInterval(0.25) }
             if let d = collapseAt, Date() >= d {
                 collapseAt = nil
-                store.islandExpanded = false
+                interaction.hoverLeft()
+                syncExpansion()
             }
         } else {
             collapseAt = nil
@@ -945,7 +846,8 @@ final class RailWindow {
         let anyVisible = store.slots.contains { $0.file != nil }
         if !anyVisible {
             collapseAt = nil
-            if store.islandExpanded { store.islandExpanded = false }
+            interaction.collapse()
+            syncExpansion()
             if panel.isVisible { panel.orderOut(nil) }   // the island vanishes entirely
             return
         }
@@ -997,8 +899,6 @@ final class RailWindow {
         }
         collapsedRect = islandRect(expanded: false)
         expandedRect = islandRect(expanded: true)
-        onLayout?(anchorTop)                            // the island's top edge
-
         // IDEMPOTENT: one funnel computes the desired state and applies it
         // atomically. The desired frame is now a pure function of the fleet.
         let onScreen = panel.isVisible
@@ -1064,20 +964,30 @@ final class RailWindow {
     static func panelHeight(slotCount n: Int, signalCount: Int, expanded: Bool) -> CGFloat {
         let collapsed = collapsedHeight(slotCount: n)
         if !expanded { return collapsed }
-        var h = padV * 2 + eyeH + eyeGap
-        let nSig = min(signalCount, 5)
-        h += nSig > 0
-            ? CGFloat(nSig) * (expandedRowH - sectionGap) + CGFloat(nSig - 1) * sectionGap
-            : (expandedRowH - sectionGap)
-        if signalCount > nSig { h += sectionGap + rosterH }   // "N more waiting"
-        h += sectionGap + 0.5 + sectionGap + keelH            // hairline + keel, always
-        // The floor is collapsed + minGrow, not collapsed: hovering must visibly
-        // extend the island downward even when there is little to say. It also keeps
-        // the pinned tile column inside the island by construction — from ~6 agents
-        // up the tile stack is taller than anything the rows have to report, so this
-        // floor governs and the growth is exactly one keel. Small, but true; faking
-        // more would put transparent void under the cursor.
-        return max(h, collapsed + minGrow)
+        _ = signalCount // Kept in the API so existing probes retain their schema.
+        // Overview/detail/rename share one height. It scales only with the stable
+        // fleet count, is capped so the overview scrolls instead of taking over the
+        // screen, and never changes as the user navigates inside the surface.
+        let unified = min(420, 152 + CGFloat(min(n, 6)) * 42)
+        return max(unified, collapsed + minGrow)
+    }
+
+    private func syncExpansion() {
+        guard let store else { return }
+        let expanded = interaction.state != .collapsed
+        if store.islandExpanded != expanded { store.islandExpanded = expanded }
+    }
+
+    private func open(_ slot: Slot) {
+        guard let file = slot.file else { return }
+        let project = SessionPresentation.projectName(project: file.project, cwd: file.cwd)
+        let result = FocusEngine.focus(handle: file.handle, cwd: file.cwd, project: project)
+        store?.report(focus: FocusEngine.lastPermissionError ?? result.message)
+        FocusEngine.lastPermissionError = nil
+        if result.succeeded {
+            interaction.collapse()
+            syncExpansion()
+        }
     }
 }
 
@@ -1124,6 +1034,10 @@ final class IslandPanel: NSPanel {
     enum EventKind { case rightClick, leftClick }
 
     var onEvent: ((EventKind, NSPoint) -> Void)?
+    var onEscape: (() -> Void)?
+
+    override var canBecomeKey: Bool { true }
+    override var canBecomeMain: Bool { false }
 
     override func rightMouseDown(with event: NSEvent) {
         onEvent?(.rightClick, NSEvent.mouseLocation)
@@ -1132,5 +1046,9 @@ final class IslandPanel: NSPanel {
     override func mouseDown(with event: NSEvent) {
         onEvent?(.leftClick, NSEvent.mouseLocation)
         super.mouseDown(with: event)
+    }
+
+    override func cancelOperation(_ sender: Any?) {
+        onEscape?()
     }
 }

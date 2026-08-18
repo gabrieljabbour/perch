@@ -45,7 +45,7 @@ These pieces expose small interfaces that the eventual unified surface can use.
 6. Add approved agent marks through an isolated identity renderer. Urgent states
    must remain understandable without color alone.
 7. Retire the separate spotlight card only after the unified detail surface handles
-   every focus, snooze, dismiss, and failure-result path.
+   every focus, snooze, dismiss, and failure-result path. (Completed.)
 
 ## Hold in the prototype
 
@@ -60,4 +60,3 @@ These pieces expose small interfaces that the eventual unified surface can use.
 A visual feature moves into the native lane only after it works in the browser and
 Gabriel explicitly likes the behavior. Native changes must then pass
 `tools/perch-dev check`; geometry must not be reasoned about without that check.
-
