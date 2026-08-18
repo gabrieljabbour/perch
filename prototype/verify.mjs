@@ -19,6 +19,8 @@ const requirements = [
   [css.includes("workBreath"), "missing working-state color motion"],
   [html.includes('id="eyes"'), "missing Perch eyes"],
   [css.includes('.eyes.blink'), "missing restrained eye animation"],
+  [js.includes("scheduleBlink"), "missing friendly irregular blinking"],
+  [js.includes("scheduleSaccade"), "missing quiet idle glances"],
   [js.includes('addEventListener("pointermove"'), "missing playful eye tracking"],
   [openAILogo.includes("<svg"), "missing official OpenAI logo asset"],
 ];

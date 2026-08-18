@@ -16,6 +16,9 @@ let collapseTimer = null;
 let toastTimer = null;
 let blinkTimer = null;
 let pointerFrame = null;
+let blinkScheduleTimer = null;
+let saccadeTimer = null;
+let cursorNear = false;
 
 const perch = document.querySelector("#perch");
 const surface = document.querySelector("#surface");
@@ -30,8 +33,31 @@ function blinkEyes() {
   eyes.classList.remove("blink");
   requestAnimationFrame(() => {
     eyes.classList.add("blink");
-    blinkTimer = window.setTimeout(() => eyes.classList.remove("blink"), 115);
+    blinkTimer = window.setTimeout(() => eyes.classList.remove("blink"), 170);
   });
+}
+
+function randomDelay(minimum, maximum) {
+  return minimum + Math.random() * (maximum - minimum);
+}
+
+function scheduleBlink() {
+  window.clearTimeout(blinkScheduleTimer);
+  blinkScheduleTimer = window.setTimeout(() => {
+    blinkEyes();
+    scheduleBlink();
+  }, randomDelay(2600, 6500));
+}
+
+function scheduleSaccade() {
+  window.clearTimeout(saccadeTimer);
+  saccadeTimer = window.setTimeout(() => {
+    if (!cursorNear && !window.matchMedia("(prefers-reduced-motion: reduce)").matches) {
+      eyes.style.setProperty("--pupil-x", `${-randomDelay(0.4, 2.2)}px`);
+      eyes.style.setProperty("--pupil-y", `${randomDelay(-2, 2)}px`);
+    }
+    scheduleSaccade();
+  }, randomDelay(350, 700));
 }
 
 function escapeHTML(value) {
@@ -176,6 +202,7 @@ function renderDetail() {
 
 function render() {
   perch.dataset.mode = mode;
+  eyes.classList.toggle("attention", sessions.some((session) => session.needsAction));
   renderRail();
   if (mode === "overview") renderOverview();
   if (mode === "detail") renderDetail();
@@ -190,7 +217,6 @@ function showOverview({ pin = false } = {}) {
   selectedID = null;
   editingName = false;
   render();
-  blinkEyes();
 }
 function showDetail(id) {
   window.clearTimeout(collapseTimer);
@@ -199,7 +225,6 @@ function showDetail(id) {
   pinned = true;
   editingName = false;
   render();
-  blinkEyes();
 }
 function collapse() {
   window.clearTimeout(collapseTimer);
@@ -230,13 +255,19 @@ document.addEventListener("pointermove", (event) => {
     const bounds = eyes.getBoundingClientRect();
     const centerX = bounds.left + bounds.width / 2;
     const centerY = bounds.top + bounds.height / 2;
-    const x = Math.max(-1.25, Math.min(1.25, (event.clientX - centerX) / 180));
-    const y = Math.max(-1, Math.min(1, (event.clientY - centerY) / 200));
-    eyes.style.setProperty("--pupil-x", `${x}px`);
-    eyes.style.setProperty("--pupil-y", `${y}px`);
+    const dx = event.clientX - centerX;
+    const dy = event.clientY - centerY;
+    cursorNear = (dx * dx + dy * dy) < 400 * 400;
+    if (cursorNear) {
+      const x = Math.max(-2.2, Math.min(2.2, dx / 40));
+      const y = Math.max(-2.2, Math.min(2.2, dy / 40));
+      eyes.style.setProperty("--pupil-x", `${x}px`);
+      eyes.style.setProperty("--pupil-y", `${y}px`);
+    }
     pointerFrame = null;
   });
 });
+document.addEventListener("pointerleave", () => { cursorNear = false; });
 document.addEventListener("pointerdown", (event) => { if (pinned && !perch.contains(event.target)) collapse(); });
 document.addEventListener("keydown", (event) => { if (event.key === "Escape" && mode !== "collapsed") collapse(); });
 resetButton.addEventListener("click", () => {
@@ -245,3 +276,5 @@ resetButton.addEventListener("click", () => {
   showToast("Prototype reset");
 });
 render();
+scheduleBlink();
+scheduleSaccade();
