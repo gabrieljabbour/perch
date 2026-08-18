@@ -15,11 +15,14 @@
     <main class="desktop" aria-label="Simulated desktop">
       <section class="prototype-note" aria-label="Prototype information">
         <span class="prototype-dot" aria-hidden="true"></span>
-        <div>
+        <div class="prototype-copy">
           <strong>Perch interaction prototype</strong>
-          <span>Fake sessions · hover or click the notch</span>
+          <span>Fake sessions · hover or click Perch</span>
         </div>
-        <button id="resetPrototype" type="button">Reset</button>
+        <div class="prototype-actions">
+          <button id="cycleMood" type="button">Mood: Auto</button>
+          <button id="resetPrototype" type="button">Reset</button>
+        </div>
       </section>
 
       <section class="ambient-window editor-window" aria-hidden="true">
@@ -52,8 +55,10 @@
         <div class="surface-inner" id="surface"></div>
       </section>
       <nav class="rail" aria-label="Agent sessions">
-        <button class="eyes" id="eyes" type="button" aria-label="Show session overview">
-          <span></span><span></span>
+        <button class="face" id="face" type="button" aria-label="Show session overview">
+          <span class="eye eye-left" aria-hidden="true"><i></i></span>
+          <span class="eye eye-right" aria-hidden="true"><i></i></span>
+          <span class="mouth" aria-hidden="true"></span>
         </button>
         <div class="cube-list" id="cubeList"></div>
       </nav>
