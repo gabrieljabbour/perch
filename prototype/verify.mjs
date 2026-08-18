@@ -15,6 +15,7 @@ const requirements = [
   [js.includes("renameForm"), "missing rename interaction"],
   [js.includes("agentMark"), "missing agent identity marks"],
   [js.includes("class=\"clawd\""), "missing Claude Code crab mark"],
+  [css.includes("--claude: #da7756"), "Claude crab must stay orange"],
   [css.includes("workBreath"), "missing working-state color motion"],
   [openAILogo.includes("<svg"), "missing official OpenAI logo asset"],
 ];
