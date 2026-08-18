@@ -38,7 +38,10 @@ import tempfile
 import time
 
 REPO = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
-BINARY = os.path.join(REPO, "app", ".build", "debug", "Perch")
+BINARY = os.environ.get(
+    "PERCH_BINARY",
+    os.path.expanduser("~/Library/Caches/Perch/build/debug/Perch"),
+)
 STRIP_W = 6          # a column just inside the bezel
 STRIP_H = 90         # tall enough to cross several tiles
 

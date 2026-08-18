@@ -39,7 +39,7 @@ Launches the app in frozen scenarios, drives the real cursor, and asserts on the
 geometry the app reports about itself.
 
 ```bash
-cd ~/perch
+cd /path/to/perch   # repository root
 tools/perch-check                          # all scenarios, ~90 checks
 tools/perch-check --scenario needs_input,working,idle
 tools/perch-check --keep                   # leave the app running to look at

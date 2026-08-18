@@ -14,7 +14,7 @@ CLAUDE_DIR="$HOME/.claude"
 SETTINGS="$CLAUDE_DIR/settings.json"
 BACKUP="$SETTINGS.perch-backup"
 PRE_UNINSTALL="$SETTINGS.pre-uninstall"
-EMITTER_PATH_FRAGMENT="perch/adapters/claude-code/ase-emit.sh"
+EMITTER_PATH_FRAGMENTS="perch/adapters/claude-code/ase-emit.sh|perch-claude-hook"
 
 if [ ! -f "$SETTINGS" ]; then
   echo "no settings.json found; nothing to do."
@@ -54,12 +54,12 @@ if [ -z "$PY" ]; then
   exit 1
 fi
 
-SETTINGS="$SETTINGS" FRAGMENT="$EMITTER_PATH_FRAGMENT" \
+SETTINGS="$SETTINGS" FRAGMENTS="$EMITTER_PATH_FRAGMENTS" \
 "$PY" - <<'PYEOF'
 import json, os, tempfile
 
 settings_path = os.environ["SETTINGS"]
-fragment = os.environ["FRAGMENT"]
+fragments = os.environ["FRAGMENTS"].split("|")
 
 with open(settings_path) as f:
     settings = json.load(f)
@@ -73,7 +73,7 @@ if isinstance(hooks, dict):
             group for group in entries
             if not (
                 isinstance(group, dict)
-                and any(fragment in str(h.get("command", ""))
+                and any(any(fragment in str(h.get("command", "")) for fragment in fragments)
                         for h in group.get("hooks", []) if isinstance(h, dict))
             )
         ]

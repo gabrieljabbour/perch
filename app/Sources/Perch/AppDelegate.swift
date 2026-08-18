@@ -16,15 +16,10 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
         self.cards = cards
 
         let rail = RailWindow(store: store) { slot in
-            // Click = go. The keel already shows this session's detail on hover, so a
-            // read-only spotlight card would be a second answer to the same question;
-            // the card panel keeps the destructive verbs, which must not live on a
-            // surface that appears and disappears with the cursor.
-            guard let f = slot.file else { return }
-            let result = FocusEngine.focus(handle: f.handle, cwd: f.cwd,
-                                           project: f.project.isEmpty ? "session" : f.project)
-            store.report(focus: FocusEngine.lastPermissionError ?? result.message)
-            FocusEngine.lastPermissionError = nil
+            // A cube selects a session; the explicit Open Session button performs
+            // the focus jump. This keeps inspection calm and prevents an accidental
+            // tile click from throwing the user into another terminal window.
+            cards.showSpotlight(slot)
         }
         self.rail = rail
         rail.onLayout = { [weak cards] top in

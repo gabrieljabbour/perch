@@ -7,18 +7,24 @@
 set -euo pipefail
 
 LABEL="com.perch.ase-watch"
-PLIST="$HOME/Library/LaunchAgents/$LABEL.plist"
+PLISTS=(
+  "$HOME/Library/LaunchAgents/$LABEL.plist"
+  "$HOME/.agents/launchagents/$LABEL.plist"
+)
 UID_NUM="$(id -u)"
 
 launchctl bootout "gui/$UID_NUM/$LABEL" 2>/dev/null && echo "stopped $LABEL" \
   || echo "$LABEL was not running"
 
-if [ -f "$PLIST" ]; then
-  rm -f "$PLIST"
-  echo "removed $PLIST"
-else
-  echo "no plist at $PLIST"
-fi
+found=0
+for PLIST in "${PLISTS[@]}"; do
+  if [ -f "$PLIST" ]; then
+    rm -f "$PLIST"
+    echo "removed $PLIST"
+    found=1
+  fi
+done
+[ "$found" -eq 1 ] || echo "no watcher plist found"
 
 echo ""
 echo "Note: sessions this watcher created are still in ~/.agents/sessions."

@@ -78,12 +78,11 @@ Add an optical check for it: the strobe in `perch-bezel` already knows how to
 sample a region across the animation — sample the eye row's own rect and assert its
 centroid moves monotonically (no reversal, no discontinuity).
 
-## 2. Expanded-state UI — **designed: `docs/DESIGN-EXPANDED.md`**
+## 2. Expanded-state UI — **core implemented; polish remains**
 
-Design done 2026-08-07, not implemented. Three shippable chunks: layout (pinned tile
-column + keel + hover detail), navigation (ASE `handle` + click-to-focus), identity
-(prefs + icon picker). The notes below are what the design was briefed against; the
-design itself supersedes them where they differ.
+The pinned tile column, keel detail, ASE handles, terminal focus engine, preferences,
+and icon picker are implemented. The remaining work is product testing and polish;
+`docs/DESIGN-EXPANDED.md` preserves the design rationale.
 
 - **Hover a session row → show that session in more depth.** Progressive
   disclosure inside the expanded state, without becoming a second information

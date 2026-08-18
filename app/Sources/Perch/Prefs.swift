@@ -99,7 +99,14 @@ final class Prefs: ObservableObject {
             let tmp = url.deletingLastPathComponent()
                 .appendingPathComponent(".prefs-\(UUID().uuidString).tmp")
             try data.write(to: tmp)
-            _ = try FileManager.default.replaceItemAt(url, withItemAt: tmp)
+            if FileManager.default.fileExists(atPath: url.path) {
+                _ = try FileManager.default.replaceItemAt(url, withItemAt: tmp)
+            } else {
+                // replaceItemAt requires a destination. On a fresh install the
+                // first icon choice otherwise appeared for this run but was never
+                // persisted, because the error was intentionally swallowed below.
+                try FileManager.default.moveItem(at: tmp, to: url)
+            }
         } catch {
             // Fail-open: a preference that cannot be saved must not take the app with
             // it. The choice still applies for this run.

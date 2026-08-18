@@ -45,7 +45,10 @@ import sys
 import time
 
 REPO = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
-BINARY = os.path.join(REPO, "app", ".build", "debug", "Perch")
+BINARY = os.environ.get(
+    "PERCH_BINARY",
+    os.path.expanduser("~/Library/Caches/Perch/build/debug/Perch"),
+)
 PROBE = "/tmp/perch-probe.jsonl"
 PREFS = "/tmp/perch-prefs-check.json"
 

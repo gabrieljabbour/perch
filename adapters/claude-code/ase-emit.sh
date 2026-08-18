@@ -109,8 +109,10 @@ else:
 if ase_event == "needs_input":
     msg = s(payload.get("message")).lower()
     priority = "high" if "permission" in msg else "med"
+    kind = "confirm" if any(word in msg for word in ("permission", "approve", "approval")) else "question"
 else:
     priority = "low"
+    kind = None
 
 now = datetime.now(timezone.utc).isoformat(timespec="seconds").replace("+00:00", "Z")
 event = {
@@ -126,6 +128,8 @@ event = {
     "artifact": None,
     "attention": {"priority": priority, "expires": None},
 }
+if kind:
+    event["attention"]["kind"] = kind
 
 # handle (ASE v1.1): where this session physically lives, so a supervisor can focus
 # it — and so it can tell the session is over when the terminal closes.

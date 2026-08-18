@@ -1,10 +1,14 @@
- # Perch — Project Handoff Doc
+# Perch — Historical Product and Architecture Handoff
+
+> For current setup, commands, repository layout, and limitations, start with
+> `README.md`. This document preserves the original product rationale and may
+> describe an earlier implementation state.
 
 > **Read this first if you're an AI continuing this project.** Everything you need: what it is, why, every decision made, what's built, what to build next, and the traps.
 
-- **Repo root:** `/Users/GabrielJabbour/perch`
+- **Repo root:** movable; currently stored under `Desktop/codeProjects/perch` in iCloud Drive.
 - **Platform:** macOS (darwin arm64, macOS 26). Build machine has Swift 6.3.3 (`swift build` works; no Xcode project needed — SwiftPM executable).
-- **Git:** single commit `20c7bc4` on `main` (foundation only).
+- **Git:** active implementation history; see `git log --oneline` for current state.
 - **Owner's GitHub-era identity:** Gabriel Jabbour. First beta users: Gabriel + his dad (runs dozens of parallel agents) + dad's colleagues.
 
 ---
@@ -107,7 +111,7 @@ that. Transcript tailing needs no harness cooperation at all.
 
 v1 (section 8 spec below) and all six v2 features (DESIGN-V2.md build order) are implemented and the build is green. Original spec text:
 
-- **Location:** `/Users/GabrielJabbour/perch/app`. SwiftPM executable, `swift-tools-version:5.9`, `platforms: [.macOS(.v14)]`, target `Perch`, path `Sources/Perch`. NO Xcode project, NO storyboard. Must `swift build` clean.
+- **Location:** `app/`. SwiftPM executable, `swift-tools-version:5.9`, `platforms: [.macOS(.v14)]`, target `Perch`, path `Sources/Perch`. NO Xcode project, NO storyboard. Build with `tools/perch-dev build`.
 - **Files:** `main.swift`, `AppDelegate.swift`, `Models.swift`, `SessionStore.swift`, `RailWindow.swift`, `TileView.swift`, `CardPanel.swift`, plus `NOTES.md`.
 - **main.swift:** `NSApplication.shared`, `setActivationPolicy(.accessory)` (menu-bar app, no Dock icon), retain AppDelegate, `app.run()`.
 - **Models.swift:** `SessionFile` Codable struct matching the schema verbatim (`needs_input` via CodingKeys or raw-value enum case `needsInput = "needs_input"`); `Slot` runtime struct: id, file?, endedAt?, snoozedUntil?, dismissed, emphasisNeedsInput, emphasisFailed; ISO8601 parse helper (try with + without fractional seconds).
@@ -147,4 +151,3 @@ v1 (section 8 spec below) and all six v2 features (DESIGN-V2.md build order) are
 ---
 
 *Doc last updated: 2026-08-06. Status: foundation + v1 app + all six v2 features built and committed. Next actions: eyes-on-glass demo pass, iTerm2 click-to-front, 'since you looked' resumption note, then roadmap §9.*
- 

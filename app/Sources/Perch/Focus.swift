@@ -54,6 +54,14 @@ enum FocusEngine {
                 if let tty = handle.tty, focusAppleTerminal(tty: tty) {
                     return .focused("focused \(project) in Terminal")
                 }
+                // Early Perch hook versions captured TERM_SESSION_ID but not the
+                // tty. Resolve that stable id from the environment of the live
+                // Claude process at click time, so existing cubes remain useful.
+                if let id = handle.id,
+                   let tty = ttyForTerminalSessionID(id),
+                   focusAppleTerminal(tty: tty) {
+                    return .focused("focused \(project) in Terminal")
+                }
             case .tmux:
                 if let id = handle.id { return focusTmux(target: id, project: project) }
             case .vscode:
@@ -150,6 +158,26 @@ enum FocusEngine {
         end tell
         return "no"
         """) == "ok"
+    }
+
+    /// Compatibility bridge for registry entries written before hook handles
+    /// included a tty/pid. `TERM_SESSION_ID` is inherited by the Claude process;
+    /// matching it is exact, and this work only happens after an explicit click.
+    private static func ttyForTerminalSessionID(_ sessionID: String) -> String? {
+        guard let rows = shell("/bin/ps", ["-axo", "pid=,tty=,comm="]) else { return nil }
+        for line in rows.split(separator: "\n") {
+            let fields = line.split(maxSplits: 2, whereSeparator: { $0.isWhitespace })
+            guard fields.count == 3,
+                  let pid = Int(fields[0]),
+                  fields[2].lowercased().contains("claude") else { continue }
+            guard let env = shell("/bin/ps", ["eww", "-p", String(pid), "-o", "command="]),
+                  env.contains("TERM_SESSION_ID=\(sessionID)") else { continue }
+            let raw = String(fields[1])
+            if raw.hasPrefix("/dev/") { return raw }
+            if raw.hasPrefix("tty") { return "/dev/" + raw }
+            return "/dev/tty" + raw
+        }
+        return nil
     }
 
     // MARK: - tmux

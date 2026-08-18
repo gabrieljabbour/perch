@@ -1,0 +1,87 @@
+#!/bin/bash
+# One entry point for developing and running Perch from a movable/iCloud repo.
+set -euo pipefail
+
+ROOT="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)"
+APP="$ROOT/app"
+BUILD_DIR="${PERCH_BUILD_DIR:-$HOME/Library/Caches/Perch/build}"
+BINARY="$BUILD_DIR/debug/Perch"
+
+usage() {
+  cat <<'EOF'
+usage: tools/perch-dev <command>
+
+  build       build into ~/Library/Caches/Perch/build
+  run         build, then start/restart the real app LaunchAgent
+  demo        build, then run synthetic sessions
+  check       build, then run deterministic UI geometry checks
+  install     install/migrate Claude hooks and the Codex/Amplifier watcher
+  uninstall   stop the app and remove Claude hooks plus the watcher
+  status      show installation and live registry state
+EOF
+  exit 2
+}
+
+build() {
+  swift build --package-path "$APP" --scratch-path "$BUILD_DIR"
+}
+
+case "${1:-}" in
+  build)
+    build
+    ;;
+  run)
+    build
+    bash "$ROOT/adapters/app/install.sh"
+    ;;
+  demo)
+    build
+    PERCH_DEMO=1 exec "$BINARY"
+    ;;
+  check)
+    build
+    PERCH_BINARY="$BINARY" exec "$ROOT/tools/perch-check"
+    ;;
+  install)
+    build
+    bash "$ROOT/adapters/claude-code/install.sh"
+    bash "$ROOT/adapters/universal/install.sh"
+    bash "$ROOT/adapters/app/install.sh"
+    ;;
+  uninstall)
+    bash "$ROOT/adapters/app/uninstall.sh"
+    bash "$ROOT/adapters/universal/uninstall.sh"
+    bash "$ROOT/adapters/claude-code/uninstall.sh"
+    ;;
+  status)
+    echo "project: $ROOT"
+    echo "binary:  $BINARY"
+    if [ -x "$BINARY" ]; then echo "build:   ready"; else echo "build:   missing"; fi
+    if [ -f "$HOME/Library/LaunchAgents/com.perch.ase-watch.plist" ] \
+       || [ -f "$HOME/.agents/launchagents/com.perch.ase-watch.plist" ]; then
+      echo "watcher: installed"
+    else
+      echo "watcher: not installed"
+    fi
+    if [ -f "$HOME/Library/LaunchAgents/com.perch.app.plist" ] \
+       || [ -f "$HOME/.agents/launchagents/com.perch.app.plist" ]; then
+      echo "app:     installed"
+    else
+      echo "app:     not installed"
+    fi
+    if [ -f "$HOME/.claude/settings.json" ] \
+       && grep -Eq 'adapters/claude-code/ase-emit\.sh|perch-claude-hook' "$HOME/.claude/settings.json"; then
+      echo "claude:  hooks present"
+    else
+      echo "claude:  hooks missing"
+    fi
+    count=0
+    if [ -d "$HOME/.agents/sessions" ]; then
+      count="$(find "$HOME/.agents/sessions" -maxdepth 1 -type f -name '*.json' | wc -l | tr -d ' ')"
+    fi
+    echo "records: $count"
+    ;;
+  *)
+    usage
+    ;;
+esac

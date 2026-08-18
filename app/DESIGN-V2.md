@@ -1,4 +1,7 @@
-# Perch v2 — Signal Grammar + Character Design (synthesis of 3-agent brainstorm)
+# Perch v2 — Historical Signal Grammar and Character Design
+
+> Implemented and later refined by `docs/DESIGN-EXPANDED.md`. Keep this document
+> for rationale; use `README.md` and `app/NOTES.md` for the current product.
 
 Three lenses: calm-tech / info-design (architect), character & game-feel (creative),
 skeptic & ranking engine (critic). Merged chart below; scores are usefulness (U),

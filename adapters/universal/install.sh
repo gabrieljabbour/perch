@@ -16,10 +16,25 @@
 set -euo pipefail
 
 ADAPTER_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
-WATCHER="$ADAPTER_DIR/ase-watch"
+SOURCE_WATCHER="$ADAPTER_DIR/ase-watch"
 LABEL="com.perch.ase-watch"
-PLIST="$HOME/Library/LaunchAgents/$LABEL.plist"
 LOG_DIR="$HOME/.agents/logs"
+RUNTIME_DIR="$HOME/.agents/bin"
+WATCHER="$RUNTIME_DIR/ase-watch"
+STANDARD_DIR="$HOME/Library/LaunchAgents"
+FALLBACK_DIR="$HOME/.agents/launchagents"
+
+# Some migrated macOS accounts have a ~/Library/LaunchAgents directory owned by
+# the previous numeric uid. Do not ask for sudo or change its ownership just to run
+# Perch: launchctl can bootstrap a plist from a private, user-owned directory too.
+if [ -d "$STANDARD_DIR" ] && [ -w "$STANDARD_DIR" ]; then
+  PLIST_DIR="$STANDARD_DIR"
+  LOGIN_NOTE="loads automatically at login"
+else
+  PLIST_DIR="$FALLBACK_DIR"
+  LOGIN_NOTE="loaded for this login session (rerun tools/perch-dev install after a restart)"
+fi
+PLIST="$PLIST_DIR/$LABEL.plist"
 
 # Apple's python3 is always real; a `python3` on PATH may be a 0-byte stub that
 # exits 0 while doing nothing (see the note in ase-watch's docstring).
@@ -29,11 +44,14 @@ if [ "$("$PY" -c 'print(7)' 2>/dev/null)" != "7" ]; then
   exit 1
 fi
 
-[ -f "$WATCHER" ] || { echo "error: missing $WATCHER" >&2; exit 1; }
+[ -f "$SOURCE_WATCHER" ] || { echo "error: missing $SOURCE_WATCHER" >&2; exit 1; }
+mkdir -p "$RUNTIME_DIR"
+cp "$SOURCE_WATCHER" "$WATCHER"
 chmod +x "$WATCHER"
-mkdir -p "$HOME/Library/LaunchAgents" "$LOG_DIR"
+mkdir -p "$PLIST_DIR" "$LOG_DIR"
 
-# --window: a transcript untouched for 15min is treated as a dead session.
+# --window: inspect the current workday; derived pid/tty handles make confirmed
+# live sessions truthful, while SessionStore retires handle-less stale entries.
 # --max: hard cap on tiles, so a day of accumulated sessions can't flood the rail.
 TMP="$(mktemp "${PLIST}.XXXXXX")"
 cat > "$TMP" <<PLIST_EOF
@@ -50,7 +68,7 @@ cat > "$TMP" <<PLIST_EOF
         <string>--interval</string>
         <string>2</string>
         <string>--window</string>
-        <string>900</string>
+        <string>21600</string>
         <string>--max</string>
         <string>12</string>
     </array>
@@ -71,6 +89,7 @@ cat > "$TMP" <<PLIST_EOF
 PLIST_EOF
 mv "$TMP" "$PLIST"
 echo "wrote $PLIST"
+echo "mode:  $LOGIN_NOTE"
 
 UID_NUM="$(id -u)"
 launchctl bootout "gui/$UID_NUM/$LABEL" 2>/dev/null || true

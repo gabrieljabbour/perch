@@ -19,9 +19,9 @@ purple sparkle = spawned · 50% dimmed = ended (fades to a gap after 10s) ·
 - `needs_input` med/high → card slides out left of the rail (max 3, extras queued).
 - **Open session**: focuses the real terminal via `Focus.swift` (see Phase 1 below).
 - **Snooze 15m** / **Dismiss**: hides the card; the amber tile stays (that's the queue).
-- Tap any rail tile or signal row → focuses that terminal. (The read-only spotlight
-  card is gone: the keel answers "what is this?" on hover, so the card would have been
-  a second answer to one question. One gesture, one meaning.)
+- Click any rail tile or signal row → opens a compact session card with status,
+  summary, and an explicit **Open Session** button. The focus jump happens only
+  from that button, so inspecting a cube cannot accidentally switch applications.
 - Focus is never stolen: cards never move the cursor or switch apps.
 
 ## Hook up real agents
@@ -100,8 +100,9 @@ relayout's want-vs-got frame), and hold these invariants:
 ## Click a tile, land in that terminal (Phase 1)
 
 `handle` (ASE v1.1, optional) says where a session physically lives. The Claude Code
-hook and `ase-wrap` derive it; `ase-watch` cannot and emits none. `Focus.swift` is the
-only place Perch steals focus, because the user clicked:
+hook and `ase-wrap` derive it; `ase-watch` derives one only when it can match a
+unique live process and TTY. `Focus.swift` is the only place Perch steals focus,
+after the user presses **Open Session**:
 
     exact handle -> tty scan -> raise the owning app -> copy cwd to the clipboard
 

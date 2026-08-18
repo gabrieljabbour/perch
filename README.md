@@ -1,0 +1,89 @@
+# Perch
+
+Perch is a quiet macOS session switcher for Claude Code, Codex, and Amplifier.
+It lives against the right bezel, shows one stable cube per coding session, and
+answers four questions without making you search through terminal windows:
+
+1. Which session is this?
+2. Is it working, ready, done, blocked, or waiting for me?
+3. What is it doing or asking?
+4. How do I return to the exact terminal tab?
+
+That is the product boundary. Perch organizes sessions; it does not answer agents,
+make decisions, or continuously stream their output.
+
+## Quick start
+
+```bash
+tools/perch-dev build
+tools/perch-dev install
+```
+
+`install` builds the app, copies the small runtime adapters into `~/.agents/bin`,
+updates Claude Code hooks, and loads both the app and Amplifier/Codex watcher as
+user LaunchAgents. The running setup is independent of this repository's location.
+
+Useful commands:
+
+```bash
+tools/perch-dev status      # installation and live-session summary
+tools/perch-dev demo        # synthetic sessions for visual inspection
+tools/perch-dev check       # deterministic UI geometry checks
+tools/perch-dev uninstall   # remove hooks and the watcher
+```
+
+Build output lives in `~/Library/Caches/Perch/build`, not inside this iCloud-synced
+repository. This avoids syncing thousands of compiler-cache files and prevents old
+absolute module-cache paths from breaking builds when the project moves.
+
+## Interaction
+
+- Hover the bezel island to inspect session summaries.
+- Click a cube to open its session card.
+- The card shows status, a short summary, and **Open Session**.
+- Open Session focuses the exact Terminal/iTerm tab when a handle is available.
+- A genuine approval or question also gets Snooze and Dismiss controls.
+
+## Architecture
+
+```text
+Claude hooks ───────────────┐
+Codex/Amplifier transcripts ├─> ~/.agents/sessions/*.json
+ase-wrap for other CLIs ────┘              │
+                                           v
+                              SessionStore -> bezel UI
+                                           │
+                                           v
+                                  terminal focus engine
+```
+
+- `spec/ASE.md` — the small event contract shared by producers and the app.
+- `adapters/claude-code/` — high-fidelity Claude lifecycle and input hooks.
+- `adapters/universal/ase-watch` — Codex/Amplifier transcript watcher plus
+  conservative process-to-TTY matching.
+- `app/Sources/Perch/` — AppKit/SwiftUI application.
+- `tools/perch-check` and `tools/perch-bezel` — analytic and optical UI checks.
+- `PROJECT.md` and the design documents — historical decisions and rationale;
+  this README is the current operational guide.
+
+## Core rules
+
+- Truthful state is more important than showing a state.
+- Only a real `needs_input` event may interrupt visually.
+- Active cubes keep stable positions.
+- Motion is brief and bounded; no sound or looping alarms by default.
+- A navigation failure must say what happened instead of silently doing nothing.
+
+## Current limitations
+
+- Claude has the highest-fidelity state because its hook API exposes input events.
+- Codex and Amplifier are inferred from transcripts; terminal handles are emitted
+  only when a unique TTY match is found.
+- Native app conversations cannot always be focused to one exact chat.
+- The app is not signed or packaged yet; it runs as a SwiftPM executable managed
+  by a user LaunchAgent.
+- There is not yet an in-app Quit menu; use `tools/perch-dev uninstall` to stop it.
+- On this Mac, `~/Library/LaunchAgents` belongs to an older numeric user ID. Perch
+  therefore loads plists from `~/.agents/launchagents`; rerun
+  `tools/perch-dev install` once after logging in or restarting until that folder
+  ownership is repaired.

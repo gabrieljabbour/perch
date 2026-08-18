@@ -49,6 +49,7 @@ import json
 import os
 import re
 import socket
+import subprocess
 import sys
 import tempfile
 import time
@@ -60,7 +61,10 @@ SOCK_PATH = os.path.join(ASE_HOME, "events.sock")
 STATE_PATH = os.path.join(ASE_HOME, ".ase-watch-state.json")
 
 TAIL_BYTES = 128 * 1024
-HEAD_BYTES = 16 * 1024
+# Codex's first session_meta record can exceed 16 KiB (tool/plugin config lives in
+# it). Truncating that one line made JSON parsing fail, so cwd was cached as empty
+# forever and the session could never be matched back to its terminal.
+HEAD_BYTES = 64 * 1024
 UUID_RE = re.compile(r"^[0-9a-fA-F]{8}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-"
                      r"[0-9a-fA-F]{4}-[0-9a-fA-F]{12}$")
 
@@ -128,7 +132,7 @@ class Obs:
     """One observation: everything needed to build an ASE event."""
 
     __slots__ = ("session", "agent", "project", "cwd", "event", "summary",
-                 "priority", "parent", "mtime")
+                 "priority", "parent", "mtime", "handle")
 
     def __init__(self, session, agent, event, summary, project="", cwd="",
                  priority="low", parent=None, mtime=0.0):
@@ -141,10 +145,118 @@ class Obs:
         self.priority = priority
         self.parent = parent
         self.mtime = mtime
+        self.handle = None
 
     def fingerprint(self):
         """What counts as 'changed' and therefore worth re-emitting."""
-        return (self.event, self.summary)
+        handle = json.dumps(self.handle, sort_keys=True) if self.handle else ""
+        return (self.event, self.summary, self.cwd, handle)
+
+
+def normalize_tty(value):
+    """macOS ps prints `s004`/`ttys004`; Terminal AppleScript expects /dev/ttys004."""
+    value = (value or "").strip()
+    if value in ("", "??", "?", "-"):
+        return None
+    if value.startswith("/dev/"):
+        return value
+    if value.startswith(("tty", "cu.")):
+        return "/dev/" + value
+    return "/dev/tty" + value
+
+
+class ProcessIndex:
+    """Conservative transcript -> terminal matching for derived emitters.
+
+    Transcript tailing used to produce no handles at all, which made every Codex
+    and Amplifier tile impossible to open. We only report a handle when the match
+    resolves to one terminal TTY: exact session id in the command first, then a
+    unique process whose cwd matches the transcript. Ambiguity means no handle.
+    """
+
+    def __init__(self):
+        self.rows = []
+        self._cwd = {}
+        try:
+            out = subprocess.run(
+                ["/bin/ps", "-axo", "pid=,ppid=,tty=,command="],
+                capture_output=True, text=True, timeout=3
+            ).stdout
+        except Exception:
+            return
+        for line in out.splitlines():
+            parts = line.strip().split(None, 3)
+            if len(parts) != 4:
+                continue
+            try:
+                pid, ppid = int(parts[0]), int(parts[1])
+            except ValueError:
+                continue
+            tty = normalize_tty(parts[2])
+            if not tty:
+                continue
+            self.rows.append({"pid": pid, "ppid": ppid, "tty": tty,
+                              "command": parts[3]})
+
+    @staticmethod
+    def _is_agent(row, agent):
+        command = row["command"].lower()
+        if agent == "amplifier":
+            return re.search(r"(^|[/ ])amplifier(?:-tui)?(?: |$)", command) is not None
+        if agent == "codex":
+            if "code-mode-host" in command or " app-server" in command:
+                return False
+            return re.search(r"(^|[/ ])codex(?: |$)", command) is not None
+        return False
+
+    def _cwd_for(self, pid):
+        if pid in self._cwd:
+            return self._cwd[pid]
+        value = None
+        try:
+            out = subprocess.run(
+                ["/usr/sbin/lsof", "-a", "-p", str(pid), "-d", "cwd", "-Fn"],
+                capture_output=True, text=True, timeout=2
+            ).stdout
+            value = next((line[1:] for line in out.splitlines()
+                          if line.startswith("n/")), None)
+        except Exception:
+            pass
+        self._cwd[pid] = value
+        return value
+
+    @staticmethod
+    def _leaf(rows):
+        """Prefer the actual CLI child over its node/python launcher."""
+        parent_pids = {row["ppid"] for row in rows}
+        leaves = [row for row in rows if row["pid"] not in parent_pids]
+        return max(leaves or rows, key=lambda row: row["pid"])
+
+    def command_mentions(self, agent, session):
+        tokens = (session.lower(), session[:8].lower())
+        return any(self._is_agent(row, agent)
+                   and any(token and token in row["command"].lower() for token in tokens)
+                   for row in self.rows)
+
+    def handle_for(self, obs):
+        candidates = [row for row in self.rows if self._is_agent(row, obs.agent)]
+        if not candidates:
+            return None
+        tokens = (obs.session.lower(), obs.session[:8].lower())
+        exact = [row for row in candidates
+                 if any(token and token in row["command"].lower() for token in tokens)]
+        matched = exact
+        if not matched and obs.cwd:
+            wanted = os.path.realpath(obs.cwd)
+            matched = [row for row in candidates
+                       if self._cwd_for(row["pid"])
+                       and os.path.realpath(self._cwd_for(row["pid"])) == wanted]
+        ttys = {row["tty"] for row in matched}
+        if not matched or len(ttys) != 1:
+            return None
+        row = self._leaf(matched)
+        return {"kind": "tty", "tty": row["tty"], "pid": row["pid"],
+                "host": socket.gethostname(), "confidence": "derived"}
 
 
 # ---------------------------------------------------------------- harnesses
@@ -207,6 +319,9 @@ class Amplifier(Harness):
                 md = json.load(f)
             cwd = md.get("working_dir") or ""
             session = md.get("session_id") or session
+            if not cwd:
+                proj_dir = os.path.basename(os.path.dirname(os.path.dirname(sdir)))
+                cwd = decode_project_dir(proj_dir)
         except Exception:
             proj_dir = os.path.basename(os.path.dirname(os.path.dirname(sdir)))
             cwd = decode_project_dir(proj_dir)
@@ -424,6 +539,8 @@ class Emitter:
             "artifact": None,
             "attention": {"priority": obs.priority, "expires": None},
         }
+        if obs.handle:
+            event["handle"] = obs.handle
         line = json.dumps(event) + "\n"
 
         if self.verbose or self.dry_run:
@@ -461,6 +578,7 @@ def cycle(harnesses, emitter, window, cap, verbose=False):
     """One pass: observe every live transcript, emit what changed, retire the dead."""
     cutoff = time.time() - window
     live = []
+    processes = ProcessIndex()
 
     for h in harnesses:
         try:
@@ -474,7 +592,11 @@ def cycle(harnesses, emitter, window, cap, verbose=False):
                 mtime = os.path.getmtime(path)
             except OSError:
                 continue
-            if mtime < cutoff:
+            # A resumed Amplifier session may keep an old transcript path. An exact
+            # live process match is stronger evidence than the file's mtime.
+            session_hint = os.path.basename(os.path.dirname(path))
+            process_active = processes.command_mentions(h.agent, session_hint)
+            if mtime < cutoff and not process_active:
                 continue                      # idle too long to be a live session
             try:
                 obs = h.observe(path)
@@ -484,6 +606,11 @@ def cycle(harnesses, emitter, window, cap, verbose=False):
                 continue
             if obs is None or not obs.session:
                 continue
+            obs.handle = processes.handle_for(obs)
+            if obs.handle and obs.event == "ended":
+                # The transcript says the previous turn/session ended, but the exact
+                # CLI process is open now (common after `amplifier session resume`).
+                obs.event, obs.summary = "idle", "session open, awaiting input"
             obs.mtime = mtime
             live.append(obs)
 
@@ -541,8 +668,8 @@ def main():
         description="Derive ASE events from AI-harness transcripts (see spec/ASE.md).")
     ap.add_argument("--once", action="store_true", help="single pass, then exit")
     ap.add_argument("--interval", type=float, default=2.0, help="seconds between passes")
-    ap.add_argument("--window", type=float, default=900,
-                    help="a transcript idle longer than this is a dead session")
+    ap.add_argument("--window", type=float, default=21600,
+                    help="consider transcripts from this many seconds (default: 6h; live process matches override it)")
     ap.add_argument("--max", type=int, default=12, dest="cap",
                     help="most live sessions to surface at once")
     ap.add_argument("--include", action="append", default=[], metavar="HARNESS")

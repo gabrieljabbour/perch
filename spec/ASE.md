@@ -140,6 +140,7 @@ Every event is a single JSON object:
   },
   "attention": {
     "priority": "low|med|high",
+    "kind": "confirm|question",
     "expires": "<iso8601|null>"
   }
 }
@@ -167,6 +168,7 @@ Field rules:
 | `handle.host` | Handles are machine-local. A consumer MUST NOT attempt focus when `host` differs from its own; ssh/remote sessions are not focusable. |
 | `handle.confidence` | `reported` = the emitter ran inside that terminal. `derived` = inferred by process inspection, so one failure is reason to stop trusting it. |
 | `attention.priority` | How loudly a consumer may surface this event. See §4. |
+| `attention.kind` | Optional interaction shape for `needs_input`: `confirm` for a yes/no approval or permission, `question` for an open-ended answer. Omit outside `needs_input`; consumers default a missing value to `confirm` for v1 compatibility. |
 | `attention.expires` | After this time the event should no longer interrupt the user. `null` = no expiry. |
 
 Emitters MUST NOT add fields to the wire schema. Carry extras inside `summary`
@@ -261,4 +263,3 @@ That's the whole protocol.
 Consumers may delete registry files for sessions whose last event is `ended`
 and whose `ts` is older than their retention window. Emitters never delete
 other sessions' files.
- 

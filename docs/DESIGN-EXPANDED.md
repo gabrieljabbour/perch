@@ -1,7 +1,8 @@
 # Expanded-state design (v3)
 
-Designed 2026-08-07. Supersedes the hover state described in `app/NOTES.md` §v2.
-Not implemented. Read `docs/FEEDBACK-LOOP.md` and `app/NOTES.md` → "Geometry
+Designed 2026-08-07 and substantially implemented in `RailWindow.swift`,
+`Focus.swift`, `Prefs.swift`, and `IconMenu.swift`. This remains the rationale
+behind the current layout. Read `docs/FEEDBACK-LOOP.md` and `app/NOTES.md` → "Geometry
 invariants" before starting.
 
 ## Decision 1 — pin the tile column; open rows to its left

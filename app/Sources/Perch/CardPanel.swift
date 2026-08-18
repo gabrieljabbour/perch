@@ -8,6 +8,8 @@ struct CardVM: Identifiable {
     let cwd: String
     let isInput: Bool   // false => read-only info card
     let handle: Handle?
+    let event: SessionEvent
+    let status: String
 
     init(slot: Slot) {
         id = slot.id
@@ -16,6 +18,18 @@ struct CardVM: Identifiable {
         summary = slot.file?.summary ?? ""
         cwd = slot.file?.cwd ?? ""
         isInput = slot.file?.event == .needsInput && !slot.dismissed
+        event = slot.file?.event ?? .ended
+        switch event {
+        case .spawned: status = "starting"
+        case .working: status = slot.isStaleWorking ? "working · stale" : "working"
+        case .idle: status = "ready"
+        case .needsInput:
+            status = slot.file?.attention?.kind == .question ? "needs an answer" : "needs approval"
+        case .blocked: status = "blocked"
+        case .done: status = "done"
+        case .failed: status = "failed"
+        case .ended: status = "ended"
+        }
     }
 }
 
@@ -89,6 +103,10 @@ final class CardPanelController: ObservableObject {
     func showSpotlight(_ slot: Slot) {
         guard slot.file != nil else { return }
         spotlight = CardVM(slot: slot)
+        // Expansion normally suppresses unsolicited triage cards. A spotlight is
+        // explicitly requested by clicking a cube, so it is allowed to coexist
+        // long enough for the cursor to reach its Open Session button.
+        suppressed = false
         show()
     }
 
@@ -115,7 +133,13 @@ final class CardPanelController: ObservableObject {
         refreshFromStore()
     }
 
-    func suppress() { suppressed = true; hide() }
+    func suppress() {
+        // A spotlight is solicited by clicking a cube. Only unsolicited queue
+        // cards are hidden during hover expansion.
+        guard spotlight == nil else { return }
+        suppressed = true
+        hide()
+    }
     func unsuppress() { suppressed = false; refreshFromStore() }
 
     // MARK: - Panel geometry
@@ -129,7 +153,8 @@ final class CardPanelController: ObservableObject {
         } else {
             height += CGFloat(max(cards.count, 1)) * Self.cardHeight + (overflow > 0 ? 24 : 0)
         }
-        let x = screen.frame.maxX - RailWindow.collapsedWidth - 8 - Self.panelWidth
+        let railWidth = store.islandExpanded ? RailWindow.expandedWidth : RailWindow.collapsedWidth
+        let x = screen.frame.maxX - railWidth - 8 - Self.panelWidth
         let top = anchorTop ?? (screen.frame.maxY - 64)
         let y = top - height
         panel.setFrame(NSRect(x: x, y: y, width: Self.panelWidth, height: height), display: false)
@@ -198,17 +223,15 @@ struct CardView: View {
         VStack(alignment: .leading, spacing: 6) {
             HStack(spacing: 6) {
                 Circle()
-                    .fill(vm.isInput ? Color.yellow : Color.gray)
+                    .fill(statusColor)
                     .frame(width: 8, height: 8)
                 Text(vm.project)
                     .font(.system(size: 13, weight: .semibold))
                     .lineLimit(1)
                 Spacer(minLength: 4)
-                if !vm.isInput {
-                    Text("read-only")
-                        .font(.system(size: 10))
-                        .foregroundStyle(.secondary)
-                }
+                Text(vm.status)
+                    .font(.system(size: 10, weight: .medium))
+                    .foregroundStyle(.secondary)
             }
             Text(vm.summary.isEmpty ? "No summary." : vm.summary)
                 .font(.system(size: 12))
@@ -235,5 +258,17 @@ struct CardView: View {
             RoundedRectangle(cornerRadius: 10)
                 .stroke(Color.white.opacity(0.12), lineWidth: 0.5)
         )
+    }
+
+    private var statusColor: Color {
+        switch vm.event {
+        case .working: return .blue
+        case .idle: return .gray
+        case .needsInput: return .yellow
+        case .blocked, .failed: return Palette.vermillion
+        case .done: return .green
+        case .spawned: return .purple
+        case .ended: return .gray.opacity(0.5)
+        }
     }
 }
