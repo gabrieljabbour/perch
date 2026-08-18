@@ -38,7 +38,12 @@ function agentKey(agent) {
 }
 
 function agentMark(agent) {
-  const marks = { claude: "✳", codex: "⌬", amplifier: "A", other: "·" };
+  const marks = {
+    claude: "✳",
+    codex: '<img src="assets/openai-blossom.svg" alt="" />',
+    amplifier: "A",
+    other: "·",
+  };
   return marks[agentKey(agent)];
 }
 

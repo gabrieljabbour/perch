@@ -1,9 +1,10 @@
 import { readFile } from "node:fs/promises";
 
-const [html, css, js] = await Promise.all([
+const [html, css, js, openAILogo] = await Promise.all([
   readFile(new URL("index.html", import.meta.url), "utf8"),
   readFile(new URL("styles.css", import.meta.url), "utf8"),
   readFile(new URL("app.js", import.meta.url), "utf8"),
+  readFile(new URL("assets/openai-blossom.svg", import.meta.url), "utf8"),
 ]);
 const requirements = [
   [html.includes('id="perch"'), "missing Perch surface"],
@@ -13,6 +14,7 @@ const requirements = [
   [js.includes("showDetail"), "missing pinned detail interaction"],
   [js.includes("renameForm"), "missing rename interaction"],
   [js.includes("agentMark"), "missing agent identity marks"],
+  [openAILogo.includes("<svg"), "missing official OpenAI logo asset"],
 ];
 const failures = requirements.filter(([passes]) => !passes).map(([, message]) => message);
 if (failures.length) { console.error(failures.join("\n")); process.exit(1); }
