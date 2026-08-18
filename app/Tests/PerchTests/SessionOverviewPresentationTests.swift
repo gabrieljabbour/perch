@@ -1,0 +1,52 @@
+import XCTest
+@testable import Perch
+
+final class SessionOverviewPresentationTests: XCTestCase {
+    func testSectionsUseProductOrderAndPreserveSlotOrderWithinGroups() {
+        let slots = [
+            slot("ready-a", event: .idle),
+            slot("needs-a", event: .needsInput, kind: .question),
+            slot("problem-a", event: .failed),
+            slot("working-a", event: .working),
+            slot("needs-b", event: .needsInput, kind: .confirm),
+            slot("done-a", event: .done),
+            slot("inactive-a", event: .ended),
+            Slot(id: "preserved-gap"),
+        ]
+
+        let sections = SessionOverviewPresentation.sections(for: slots)
+
+        XCTAssertEqual(
+            sections.map(\.group),
+            [.needsYou, .problem, .working, .ready, .done, .inactive]
+        )
+        XCTAssertEqual(sections[0].rows.map(\.id), ["needs-a", "needs-b"])
+        XCTAssertFalse(sections.flatMap(\.rows).contains { $0.id == "preserved-gap" })
+    }
+
+    func testEmptyAndGapOnlyInputsProduceNoSections() {
+        XCTAssertTrue(SessionOverviewPresentation.sections(for: []).isEmpty)
+        XCTAssertTrue(
+            SessionOverviewPresentation.sections(for: [Slot(id: "gap-a"), Slot(id: "gap-b")]).isEmpty
+        )
+    }
+
+    private func slot(
+        _ id: String,
+        event: SessionEvent,
+        kind: AttentionKind = .confirm
+    ) -> Slot {
+        let attention = event == .needsInput
+            ? Attention(priority: .med, kind: kind)
+            : nil
+        let file = SessionFile(
+            session: id,
+            project: id,
+            cwd: "/tmp/\(id)",
+            ts: ISODate.now(),
+            event: event,
+            attention: attention
+        )
+        return Slot(id: id, file: file)
+    }
+}

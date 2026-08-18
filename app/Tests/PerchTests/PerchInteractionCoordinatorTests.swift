@@ -1,0 +1,92 @@
+import XCTest
+@testable import Perch
+
+final class PerchInteractionCoordinatorTests: XCTestCase {
+    typealias Coordinator = PerchInteractionCoordinator
+
+    func testHoverIsTransientUntilPinned() {
+        XCTAssertEqual(next(.collapsed, .hoverEntered), .transientOverview)
+        XCTAssertEqual(next(.transientOverview, .hoverLeft), .collapsed)
+        XCTAssertEqual(next(.transientOverview, .pin), .pinnedOverview)
+        XCTAssertEqual(next(.pinnedOverview, .hoverLeft), .pinnedOverview)
+    }
+
+    func testSelectionPinsDetailFromEveryBrowsableState() {
+        let sessionID = "session-a"
+        let expected = Coordinator.State.pinnedDetail(sessionID)
+
+        XCTAssertEqual(next(.collapsed, .select(sessionID)), expected)
+        XCTAssertEqual(next(.transientOverview, .select(sessionID)), expected)
+        XCTAssertEqual(next(.pinnedOverview, .select(sessionID)), expected)
+        XCTAssertEqual(next(.pinnedDetail("session-b"), .select(sessionID)), expected)
+    }
+
+    func testDetailRenameRoundTripKeepsSessionIdentity() {
+        let detail = Coordinator.State.pinnedDetail("session-a")
+        let rename = Coordinator.State.rename("session-a")
+
+        XCTAssertEqual(next(detail, .beginRename), rename)
+        XCTAssertEqual(next(rename, .cancelRename), detail)
+        XCTAssertEqual(next(rename, .finishRename), detail)
+        XCTAssertEqual(next(rename, .back), detail)
+        XCTAssertEqual(next(detail, .back), .pinnedOverview)
+    }
+
+    func testRenameRejectsSelectionAndUnrelatedActions() {
+        let rename = Coordinator.State.rename("session-a")
+
+        XCTAssertNil(next(rename, .select("session-b")))
+        XCTAssertNil(next(rename, .pin))
+        XCTAssertNil(next(.pinnedOverview, .beginRename))
+        XCTAssertNil(next(.collapsed, .back))
+    }
+
+    func testEscapeCancelsRenameThenClosesSurface() {
+        let detail = Coordinator.State.pinnedDetail("session-a")
+
+        XCTAssertEqual(next(.rename("session-a"), .escape), detail)
+        XCTAssertEqual(next(detail, .escape), .collapsed)
+        XCTAssertEqual(next(.pinnedOverview, .escape), .collapsed)
+        XCTAssertEqual(next(.transientOverview, .escape), .collapsed)
+        XCTAssertEqual(next(.collapsed, .escape), .collapsed)
+    }
+
+    func testCollapseIsLegalAndIdempotentFromEveryState() {
+        let states: [Coordinator.State] = [
+            .collapsed,
+            .transientOverview,
+            .pinnedOverview,
+            .pinnedDetail("session-a"),
+            .rename("session-a"),
+        ]
+
+        for state in states {
+            XCTAssertEqual(next(state, .collapse), .collapsed)
+        }
+    }
+
+    func testStateProjectionsExposeOnlyPinnedSelection() {
+        XCTAssertFalse(Coordinator.State.transientOverview.isPinned)
+        XCTAssertTrue(Coordinator.State.pinnedOverview.isPinned)
+        XCTAssertEqual(Coordinator.State.pinnedDetail("session-a").selectedSessionID, "session-a")
+        XCTAssertEqual(Coordinator.State.rename("session-a").selectedSessionID, "session-a")
+        XCTAssertNil(Coordinator.State.pinnedOverview.selectedSessionID)
+    }
+
+    func testCoordinatorRejectsIllegalEventsWithoutChangingState() async {
+        await MainActor.run {
+            let coordinator = Coordinator()
+
+            XCTAssertFalse(coordinator.beginRename())
+            XCTAssertEqual(coordinator.state, .collapsed)
+            XCTAssertTrue(coordinator.hoverEntered())
+            XCTAssertEqual(coordinator.state, .transientOverview)
+            XCTAssertTrue(coordinator.select("session-a"))
+            XCTAssertEqual(coordinator.state, .pinnedDetail("session-a"))
+        }
+    }
+
+    private func next(_ state: Coordinator.State, _ event: Coordinator.Event) -> Coordinator.State? {
+        Coordinator.nextState(from: state, event: event)
+    }
+}
