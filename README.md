@@ -69,6 +69,8 @@ ase-wrap for other CLIs ────┘              │
   conservative process-to-TTY matching.
 - `app/Sources/Perch/` — AppKit/SwiftUI application.
 - `tools/perch-check` and `tools/perch-bezel` — analytic and optical UI checks.
+- `docs/PROTOTYPE-TO-NATIVE.md` — the current boundary and implementation order
+  for moving approved prototype behavior into the macOS app.
 - `PROJECT.md` and the design documents — historical decisions and rationale;
   this README is the current operational guide.
 

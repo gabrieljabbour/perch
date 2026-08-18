@@ -22,8 +22,24 @@ final class Prefs: ObservableObject {
     }
 
     private struct Store: Codable {
-        var v: Int = 1
+        var v: Int = 2
         var icons: [String: Icon] = [:]
+        var aliases: [String: String] = [:]
+
+        private enum CodingKeys: String, CodingKey {
+            case v, icons, aliases
+        }
+
+        init() {}
+
+        /// v1 stores contain only `v` and `icons`. Decode every collection with a
+        /// default so adding aliases never makes an existing preference file unreadable.
+        init(from decoder: Decoder) throws {
+            let c = try decoder.container(keyedBy: CodingKeys.self)
+            v = try c.decodeIfPresent(Int.self, forKey: .v) ?? 1
+            icons = try c.decodeIfPresent([String: Icon].self, forKey: .icons) ?? [:]
+            aliases = try c.decodeIfPresent([String: String].self, forKey: .aliases) ?? [:]
+        }
     }
 
     @Published private var store = Store()
@@ -55,6 +71,25 @@ final class Prefs: ObservableObject {
         return nil
     }
 
+    /// A short user name for a session. Like icons, aliases follow the stable
+    /// cwd -> project -> agent fallback chain rather than an ephemeral session id.
+    func alias(for f: SessionFile) -> String? {
+        for key in Self.keys(for: f) {
+            if let alias = store.aliases[key] { return alias }
+        }
+        return nil
+    }
+
+    /// Returns the canonical value accepted by the store. Surrounding whitespace is
+    /// harmless; whitespace inside the value would make it more than one word.
+    nonisolated static func validatedAlias(_ value: String) -> String? {
+        let candidate = value.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard !candidate.isEmpty,
+              candidate.count <= 18,
+              !candidate.contains(where: \.isWhitespace) else { return nil }
+        return candidate
+    }
+
     /// Most specific first — the order both lookup and assignment use.
     static func keys(for f: SessionFile) -> [String] {
         var out: [String] = []
@@ -75,6 +110,18 @@ final class Prefs: ObservableObject {
         save()
     }
 
+    /// Persists a validated one-word alias at the most specific stable key.
+    /// Returns false without changing preferences when the value or session has no
+    /// valid identity, which lets a future editor keep invalid input on screen.
+    @discardableResult
+    func setAlias(_ value: String, for f: SessionFile) -> Bool {
+        guard let alias = Self.validatedAlias(value),
+              let key = Self.primaryKey(for: f) else { return false }
+        store.aliases[key] = alias
+        save()
+        return true
+    }
+
     /// Clears every key this session matches, not just the most specific one —
     /// otherwise "Clear icon" appears to do nothing when the icon came from a
     /// project-level entry.
@@ -83,11 +130,23 @@ final class Prefs: ObservableObject {
         save()
     }
 
+    /// Clears every matching alias fallback, mirroring icon clearing semantics.
+    func clearAlias(for f: SessionFile) {
+        for key in Self.keys(for: f) { store.aliases.removeValue(forKey: key) }
+        save()
+    }
+
     // MARK: Persistence — same tmp+rename discipline as the ASE registry
 
     private func load() {
         guard let data = try? Data(contentsOf: url),
-              let decoded = try? JSONDecoder().decode(Store.self, from: data) else { return }
+              var decoded = try? JSONDecoder().decode(Store.self, from: data) else { return }
+        // Old or hand-edited files do not get to bypass the same invariant enforced
+        // by setAlias. Valid surrounding whitespace is normalized on the next save.
+        decoded.aliases = decoded.aliases.reduce(into: [:]) { valid, entry in
+            if let alias = Self.validatedAlias(entry.value) { valid[entry.key] = alias }
+        }
+        decoded.v = max(decoded.v, 2)
         store = decoded
     }
 

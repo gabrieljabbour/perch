@@ -482,21 +482,21 @@ private struct KeelView: View {
 
     private func detailLine2(_ f: SessionFile, slot: Slot) -> String {
         var parts: [String] = []
-        switch f.event {
-        case .needsInput:
+        switch SessionPresentation.displayState(for: slot) {
+        case .needsApproval, .needsAnswer:
             parts.append("waiting \(elapsed(f))")
             if let a = f.attention {
                 parts.append(a.priority.rawValue)
                 parts.append(a.kind.rawValue)
             }
-        case .working:
+        case .working(let stale):
             parts.append("working \(elapsed(f))")
-            if slot.isStaleWorking { parts.append("stale") }
+            if stale { parts.append("stale") }
         case .blocked:  parts.append("blocked \(elapsed(f))")
         case .failed:   parts.append("failed")
         case .done:     parts.append("done")
-        case .idle:     parts.append("idle \(elapsed(f))")
-        case .spawned:  parts.append("spawned")
+        case .ready:    parts.append("idle \(elapsed(f))")
+        case .starting: parts.append("spawned")
         case .ended:    parts.append("ended")
         }
         if f.artifact != nil { parts.append("↗") }

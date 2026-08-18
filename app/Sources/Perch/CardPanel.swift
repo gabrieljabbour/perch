@@ -12,7 +12,10 @@ struct CardVM: Identifiable {
     let isInput: Bool   // false => read-only info card
     let handle: Handle?
     let event: SessionEvent
-    let status: String
+    let displayState: SessionDisplayState
+
+    var status: String { displayState.statusLabel }
+    var group: SessionDisplayGroup { displayState.group }
 
     init(slot: Slot) {
         id = slot.id
@@ -25,18 +28,8 @@ struct CardVM: Identifiable {
         summary = SessionPresentation.summary(file?.summary ?? "", event: event)
         location = SessionPresentation.compactPath(cwd)
         updatedAt = file.flatMap { ISODate.parse($0.ts) }
-        isInput = slot.file?.event == .needsInput && !slot.dismissed
-        switch event {
-        case .spawned: status = "starting"
-        case .working: status = slot.isStaleWorking ? "working · stale" : "working"
-        case .idle: status = "ready"
-        case .needsInput:
-            status = slot.file?.attention?.kind == .question ? "needs an answer" : "needs approval"
-        case .blocked: status = "blocked"
-        case .done: status = "done"
-        case .failed: status = "failed"
-        case .ended: status = "ended"
-        }
+        displayState = SessionPresentation.displayState(for: slot)
+        isInput = displayState.needsHuman && !slot.dismissed
     }
 }
 
