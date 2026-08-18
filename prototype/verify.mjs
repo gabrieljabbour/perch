@@ -12,6 +12,7 @@ const requirements = [
   [css.includes('[data-mode="detail"]'), "missing detail state styles"],
   [js.includes("showDetail"), "missing pinned detail interaction"],
   [js.includes("renameForm"), "missing rename interaction"],
+  [js.includes("agentMark"), "missing agent identity marks"],
 ];
 const failures = requirements.filter(([passes]) => !passes).map(([, message]) => message);
 if (failures.length) { console.error(failures.join("\n")); process.exit(1); }

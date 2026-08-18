@@ -30,10 +30,20 @@ function escapeHTML(value) {
     .replaceAll("'", "&#039;");
 }
 
-function glyph(session) {
-  if (session.state === "working") return "↯";
-  if (session.state === "ready") return "z";
-  return "✓";
+function agentKey(agent) {
+  if (agent === "Claude Code") return "claude";
+  if (agent === "Codex") return "codex";
+  if (agent === "Amplifier") return "amplifier";
+  return "other";
+}
+
+function agentMark(agent) {
+  const marks = { claude: "✳", codex: "⌬", amplifier: "A", other: "·" };
+  return marks[agentKey(agent)];
+}
+
+function brandMark(session) {
+  return `<span class="brand-mark ${agentKey(session.agent)}" aria-hidden="true">${agentMark(session.agent)}</span>`;
 }
 
 function updatedText(age) {
@@ -45,7 +55,11 @@ function renderRail() {
     <button class="cube ${session.state}" type="button" data-session-id="${escapeHTML(session.id)}"
       aria-label="${escapeHTML(session.name)} — ${escapeHTML(session.status)}"
       aria-current="${selectedID === session.id ? "true" : "false"}"
-      title="${escapeHTML(session.name)} · ${escapeHTML(session.status)}"></button>
+      title="${escapeHTML(session.agent)} · ${escapeHTML(session.name)} · ${escapeHTML(session.status)}">
+      ${brandMark(session)}
+      ${session.needsAction ? '<span class="cube-status" aria-hidden="true">✓</span>' : ""}
+      <span class="state-pip" aria-hidden="true"></span>
+    </button>
   `).join("");
   cubeList.querySelectorAll(".cube").forEach((button) => {
     button.addEventListener("click", (event) => {
@@ -58,7 +72,7 @@ function renderRail() {
 function row(session) {
   return `
     <button class="session-row" type="button" data-session-id="${escapeHTML(session.id)}">
-      <span class="row-glyph ${session.state}" aria-hidden="true">${glyph(session)}</span>
+      <span class="row-glyph ${session.state}" aria-hidden="true">${brandMark(session)}${session.needsAction ? '<span class="row-status">✓</span>' : ""}</span>
       <span class="row-main">
         <span class="row-titleline"><span class="row-title">${escapeHTML(session.name)}</span><span class="row-agent">${escapeHTML(session.agent)}</span></span>
         <span class="row-summary">${escapeHTML(session.summary)}</span>
@@ -121,7 +135,7 @@ function renderDetail() {
   surface.innerHTML = `
     <div class="surface-header"><button class="icon-button" type="button" data-action="back" aria-label="Back to all sessions">←</button><span class="spacer"></span><button class="icon-button" type="button" data-action="collapse" aria-label="Collapse Perch">×</button></div>
     <section class="detail" aria-label="${escapeHTML(session.name)} session details">
-      <div><div class="detail-title-row"><h1>${escapeHTML(session.name)}</h1><button class="rename-trigger" type="button" data-action="rename">Rename</button></div><div class="detail-meta"><span class="agent-chip">${escapeHTML(session.agent)}</span><span class="folder">${escapeHTML(session.folder)}</span></div></div>
+      <div><div class="detail-title-row"><h1>${escapeHTML(session.name)}</h1><button class="rename-trigger" type="button" data-action="rename">Rename</button></div><div class="detail-meta"><span class="agent-chip">${brandMark(session)}${escapeHTML(session.agent)}</span><span class="folder">${escapeHTML(session.folder)}</span></div></div>
       <div class="status-card"><div class="status-line"><span class="status-dot ${session.state}" aria-hidden="true"></span><span class="status-label">${escapeHTML(session.status)}</span><span class="status-age">${escapeHTML(updatedText(session.age))}</span></div><p class="detail-summary">${escapeHTML(session.summary)}</p></div>
       <div class="detail-actions"><button class="primary" type="button" data-action="open">Open session</button>${session.needsAction ? '<button class="secondary" type="button" data-action="snooze">Snooze 15m</button>' : ""}<span class="shortcut">esc to close</span></div>
     </section>`;
