@@ -4,8 +4,11 @@ import SwiftUI
 struct CardVM: Identifiable {
     let id: String
     let project: String
+    let agent: String
     let summary: String
     let cwd: String
+    let location: String
+    let updatedAt: Date?
     let isInput: Bool   // false => read-only info card
     let handle: Handle?
     let event: SessionEvent
@@ -14,11 +17,15 @@ struct CardVM: Identifiable {
     init(slot: Slot) {
         id = slot.id
         handle = slot.file?.handle
-        project = slot.file?.project.isEmpty == false ? slot.file?.project ?? "unknown" : "unknown"
-        summary = slot.file?.summary ?? ""
-        cwd = slot.file?.cwd ?? ""
+        let file = slot.file
+        cwd = file?.cwd ?? ""
+        project = SessionPresentation.projectName(project: file?.project ?? "", cwd: cwd)
+        agent = SessionPresentation.agentName(file?.agent ?? "unknown")
+        event = file?.event ?? .ended
+        summary = SessionPresentation.summary(file?.summary ?? "", event: event)
+        location = SessionPresentation.compactPath(cwd)
+        updatedAt = file.flatMap { ISODate.parse($0.ts) }
         isInput = slot.file?.event == .needsInput && !slot.dismissed
-        event = slot.file?.event ?? .ended
         switch event {
         case .spawned: status = "starting"
         case .working: status = slot.isStaleWorking ? "working · stale" : "working"
@@ -55,7 +62,8 @@ final class CardPanelController: ObservableObject {
     private let panel: NSPanel
 
     private static let panelWidth: CGFloat = 292
-    private static let cardHeight: CGFloat = 112
+    private static let cardHeight: CGFloat = 138
+    private static let cardSpacing: CGFloat = 8
 
     init(store: SessionStore) {
         self.store = store
@@ -70,7 +78,7 @@ final class CardPanelController: ObservableObject {
         panel.isOpaque = false
         panel.backgroundColor = .clear
         panel.hasShadow = false
-        panel.contentView = NSHostingView(rootView: CardPanelView(controller: self))
+        panel.contentView = NSHostingView(rootView: CardPanelView(controller: self, store: store))
     }
 
     var queueCount: Int { store.attentionQueue.count }
@@ -151,7 +159,10 @@ final class CardPanelController: ObservableObject {
         if spotlight != nil {
             height += Self.cardHeight + (queueCount > 0 ? 28 : 0)
         } else {
-            height += CGFloat(max(cards.count, 1)) * Self.cardHeight + (overflow > 0 ? 24 : 0)
+            let count = max(cards.count, 1)
+            height += CGFloat(count) * Self.cardHeight
+            height += CGFloat(max(count - 1, 0)) * Self.cardSpacing
+            height += overflow > 0 ? 24 : 0
         }
         let railWidth = store.islandExpanded ? RailWindow.expandedWidth : RailWindow.collapsedWidth
         let x = screen.frame.maxX - railWidth - 8 - Self.panelWidth
@@ -168,12 +179,14 @@ final class CardPanelController: ObservableObject {
 
 struct CardPanelView: View {
     @ObservedObject var controller: CardPanelController
+    @ObservedObject var store: SessionStore
 
     var body: some View {
         VStack(alignment: .leading, spacing: 8) {
             if let spot = controller.spotlight {
                 CardView(
                     vm: spot,
+                    now: store.now,
                     onOpen: { controller.openTapped(spot) },
                     onSnooze: spot.isInput ? { controller.snoozeTapped(spot) } : nil,
                     onDismiss: { controller.dismissTapped(spot) }
@@ -192,6 +205,7 @@ struct CardPanelView: View {
                 ForEach(controller.cards) { vm in
                     CardView(
                         vm: vm,
+                        now: store.now,
                         onOpen: { controller.openTapped(vm) },
                         onSnooze: { controller.snoozeTapped(vm) },
                         onDismiss: { controller.dismissTapped(vm) }
@@ -215,6 +229,7 @@ struct CardPanelView: View {
 
 struct CardView: View {
     let vm: CardVM
+    let now: Date
     let onOpen: () -> Void
     let onSnooze: (() -> Void)?
     let onDismiss: () -> Void
@@ -231,12 +246,25 @@ struct CardView: View {
                 Spacer(minLength: 4)
                 Text(vm.status)
                     .font(.system(size: 10, weight: .medium))
-                    .foregroundStyle(.secondary)
+                    .foregroundStyle(statusColor)
             }
-            Text(vm.summary.isEmpty ? "No summary." : vm.summary)
+            HStack(spacing: 4) {
+                Text(vm.agent)
+                    .fontWeight(.medium)
+                Text("·")
+                Text(vm.location)
+                    .lineLimit(1)
+                    .truncationMode(.middle)
+                Spacer(minLength: 4)
+                Text(updatedText)
+                    .monospacedDigit()
+            }
+            .font(.system(size: 10))
+            .foregroundStyle(.tertiary)
+            Text(vm.summary)
                 .font(.system(size: 12))
                 .foregroundStyle(.secondary)
-                .lineLimit(3)
+                .lineLimit(2)
                 .fixedSize(horizontal: false, vertical: true)
                 .frame(maxWidth: .infinity, alignment: .leading)
             HStack(spacing: 12) {
@@ -252,12 +280,22 @@ struct CardView: View {
             .foregroundStyle(.white.opacity(0.9))
         }
         .padding(10)
-        .frame(width: 272, alignment: .leading)
+        .frame(width: 272, height: 138, alignment: .topLeading)
         .background(.ultraThinMaterial, in: RoundedRectangle(cornerRadius: 10))
         .overlay(
             RoundedRectangle(cornerRadius: 10)
                 .stroke(Color.white.opacity(0.12), lineWidth: 0.5)
         )
+    }
+
+    private var updatedText: String {
+        guard let updatedAt = vm.updatedAt else { return "update unknown" }
+        let seconds = max(0, now.timeIntervalSince(updatedAt))
+        if seconds < 10 { return "now" }
+        if seconds < 60 { return "\(Int(seconds))s ago" }
+        if seconds < 3600 { return "\(Int(seconds / 60))m ago" }
+        if seconds < 86400 { return "\(Int(seconds / 3600))h ago" }
+        return "\(Int(seconds / 86400))d ago"
     }
 
     private var statusColor: Color {

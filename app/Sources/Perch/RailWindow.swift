@@ -185,18 +185,22 @@ private struct SignalRow: View {
                 .frame(width: 18, height: 18)
                 VStack(alignment: .leading, spacing: 2) {
                     HStack(spacing: 4) {
-                        Text(f.project.isEmpty ? "session" : f.project)
+                        Text(SessionPresentation.projectName(project: f.project, cwd: f.cwd))
                             .font(.system(size: 11, weight: .semibold))
                             .foregroundStyle(.white.opacity(0.92))
                             .lineLimit(1)
                         Spacer(minLength: 4)
+                        Text(SessionPresentation.agentName(f.agent))
+                            .font(.system(size: 9, weight: .medium))
+                            .foregroundStyle(.white.opacity(0.46))
+                            .lineLimit(1)
                         Text(waitText(f))
                             .font(.system(size: 10).monospacedDigit())
                             .foregroundStyle(.secondary)
                     }
                     // Two lines: the extra height the expansion now grows into
                     // is spent showing more of the actual question.
-                    Text(f.summary.isEmpty ? "needs you" : f.summary)
+                    Text(SessionPresentation.summary(f.summary, event: f.event))
                         .font(.system(size: 11))
                         .foregroundStyle(.white.opacity(0.72))
                         .lineLimit(2)
@@ -473,10 +477,7 @@ private struct KeelView: View {
     /// "running 12m" (Perch only knows when it first SAW the session, and labelling
     /// an unknown as a duration is a truthful-state violation).
     private func detailLine1(_ f: SessionFile) -> String {
-        let home = FileManager.default.homeDirectoryForCurrentUser.path
-        var cwd = f.cwd.isEmpty ? "—" : f.cwd
-        if cwd.hasPrefix(home) { cwd = "~" + cwd.dropFirst(home.count) }
-        return "\(f.agent) · \(cwd)"
+        return "\(SessionPresentation.agentName(f.agent)) · \(SessionPresentation.compactPath(f.cwd))"
     }
 
     private func detailLine2(_ f: SessionFile, slot: Slot) -> String {

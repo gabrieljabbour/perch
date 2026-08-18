@@ -20,7 +20,9 @@ purple sparkle = spawned · 50% dimmed = ended (fades to a gap after 10s) ·
 - **Open session**: focuses the real terminal via `Focus.swift` (see Phase 1 below).
 - **Snooze 15m** / **Dismiss**: hides the card; the amber tile stays (that's the queue).
 - Click any rail tile or signal row → opens a compact session card with status,
-  summary, and an explicit **Open Session** button. The focus jump happens only
+  agent, folder, status, summary freshness, and an explicit **Open Session** button.
+  Presentation fallbacks live in `SessionPresentation.swift`; they never invent
+  state that ASE did not report. The focus jump happens only
   from that button, so inspecting a cube cannot accidentally switch applications.
 - Focus is never stolen: cards never move the cursor or switch apps.
 

@@ -40,7 +40,8 @@ absolute module-cache paths from breaking builds when the project moves.
 
 - Hover the bezel island to inspect session summaries.
 - Click a cube to open its session card.
-- The card shows status, a short summary, and **Open Session**.
+- The card separates project, agent, status, folder, current summary, and freshness,
+  then offers **Open Session**. Missing fields use honest fallbacks instead of guesses.
 - Open Session focuses the exact Terminal/iTerm tab when a handle is available.
 - A genuine approval or question also gets Snooze and Dismiss controls.
 
