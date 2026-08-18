@@ -62,7 +62,9 @@ final class CardPanelController: ObservableObject {
     private let panel: NSPanel
 
     private static let panelWidth: CGFloat = 292
-    private static let cardHeight: CGFloat = 138
+    /// Compact enough for a one-line update without dead space, with room for a
+    /// two-line summary. The view uses this same value so panel math cannot drift.
+    fileprivate static let cardHeight: CGFloat = 104
     private static let cardSpacing: CGFloat = 8
 
     init(store: SessionStore) {
@@ -280,7 +282,7 @@ struct CardView: View {
             .foregroundStyle(.white.opacity(0.9))
         }
         .padding(10)
-        .frame(width: 272, height: 138, alignment: .topLeading)
+        .frame(width: 272, height: CardPanelController.cardHeight, alignment: .topLeading)
         .background(.ultraThinMaterial, in: RoundedRectangle(cornerRadius: 10))
         .overlay(
             RoundedRectangle(cornerRadius: 10)
