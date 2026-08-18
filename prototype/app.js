@@ -19,6 +19,16 @@ let pointerFrame = null;
 let blinkScheduleTimer = null;
 let saccadeTimer = null;
 let cursorNear = false;
+let placement = "right";
+let urgencyMode = "quiet";
+let travelStyle = "glide";
+let movePickerOpen = false;
+let isRelocating = false;
+let travelAnimation = null;
+
+const urgencyModes = ["quiet", "point", "flag"];
+const travelStyles = ["glide", "playful"];
+const placementLabels = { right: "right bezel", left: "left bezel", top: "top notch", bottom: "bottom" };
 
 const perch = document.querySelector("#perch");
 const surface = document.querySelector("#surface");
@@ -26,6 +36,27 @@ const cubeList = document.querySelector("#cubeList");
 const eyes = document.querySelector("#eyes");
 const toast = document.querySelector("#toast");
 const resetButton = document.querySelector("#resetPrototype");
+const urgencyButton = document.querySelector("#urgencyMode");
+const travelButton = document.querySelector("#travelMode");
+const moveButton = document.querySelector("#movePerch");
+const dockPicker = document.querySelector("#dockPicker");
+const urgentPointer = document.querySelector("#urgentPointer");
+const urgentFlag = document.querySelector("#urgentFlag");
+
+function titleCase(value) {
+  return `${value.charAt(0).toUpperCase()}${value.slice(1)}`;
+}
+
+function updatePrototypeControls() {
+  urgencyButton.textContent = `Urgency: ${titleCase(urgencyMode)}`;
+  travelButton.textContent = `Travel: ${travelStyle === "playful" ? "Scuttle" : "Glide"}`;
+  moveButton.setAttribute("aria-pressed", String(movePickerOpen));
+  dockPicker.classList.toggle("active", movePickerOpen);
+  dockPicker.setAttribute("aria-hidden", String(!movePickerOpen));
+  dockPicker.querySelectorAll("[data-placement]").forEach((button) => {
+    button.setAttribute("aria-current", button.dataset.placement === placement ? "true" : "false");
+  });
+}
 
 function blinkEyes() {
   if (window.matchMedia("(prefers-reduced-motion: reduce)").matches) return;
@@ -58,6 +89,90 @@ function scheduleSaccade() {
     }
     scheduleSaccade();
   }, randomDelay(350, 700));
+}
+
+function updateUrgencyCue() {
+  const urgentCube = cubeList.querySelector(".cube.needs");
+  const visibleMode = urgentCube ? urgencyMode : "quiet";
+  perch.dataset.urgency = visibleMode;
+  if (!urgentCube || visibleMode === "quiet") return;
+  const perchBounds = perch.getBoundingClientRect();
+  const cubeBounds = urgentCube.getBoundingClientRect();
+  const x = cubeBounds.left + cubeBounds.width / 2 - perchBounds.left;
+  const y = cubeBounds.top + cubeBounds.height / 2 - perchBounds.top;
+  [urgentPointer, urgentFlag].forEach((cue) => {
+    cue.style.setProperty("--cue-x", `${x}px`);
+    cue.style.setProperty("--cue-y", `${y}px`);
+  });
+}
+
+function closeDockPicker() {
+  movePickerOpen = false;
+  updatePrototypeControls();
+}
+
+function travelFrames(dx, dy, from, to) {
+  const frame = (x, y, rotation, offset) => ({
+    translate: `${x}px ${y}px`,
+    rotate: `${rotation}deg`,
+    offset,
+  });
+  if (to === "bottom") {
+    return [frame(dx, dy, 0, 0), frame(dx, 0, -2, .46), frame(dx * .48, 0, 2, .72), frame(0, 0, 0, 1)];
+  }
+  if (from === "bottom") {
+    return [frame(dx, dy, 0, 0), frame(0, dy, 2, .48), frame(0, dy * .45, -2, .72), frame(0, 0, 0, 1)];
+  }
+  if (to === "top") {
+    return [frame(dx, dy, 0, 0), frame(dx, 0, -2, .5), frame(dx * .45, 0, 2, .74), frame(0, 0, 0, 1)];
+  }
+  if (from === "top") {
+    return [frame(dx, dy, 0, 0), frame(0, dy, 2, .5), frame(0, dy * .45, -2, .74), frame(0, 0, 0, 1)];
+  }
+  return [frame(dx, dy, 0, 0), frame(dx * .68, dy * .55 + 20, -2, .36), frame(dx * .32, dy * .25 + 12, 2, .7), frame(0, 0, 0, 1)];
+}
+
+async function movePerch(nextPlacement) {
+  if (isRelocating) return;
+  if (nextPlacement === placement) {
+    closeDockPicker();
+    showToast(`Perch is already at the ${placementLabels[placement]}`);
+    return;
+  }
+  isRelocating = true;
+  perch.classList.add("relocating");
+  const previousPlacement = placement;
+  collapse();
+  const oldBounds = perch.getBoundingClientRect();
+  placement = nextPlacement;
+  perch.dataset.placement = placement;
+  closeDockPicker();
+  const newBounds = perch.getBoundingClientRect();
+  const dx = oldBounds.left - newBounds.left;
+  const dy = oldBounds.top - newBounds.top;
+  const reducedMotion = window.matchMedia("(prefers-reduced-motion: reduce)").matches;
+  if (!reducedMotion) {
+    const playful = travelStyle === "playful";
+    perch.classList.toggle("traveling-playful", playful);
+    const frames = playful
+      ? travelFrames(dx, dy, previousPlacement, placement)
+      : [{ translate: `${dx}px ${dy}px` }, { translate: "0px 0px" }];
+    travelAnimation = perch.animate(frames, {
+      duration: playful ? 1450 : 620,
+      easing: playful ? "cubic-bezier(.45,.05,.2,1)" : "cubic-bezier(.2,.8,.2,1)",
+      fill: "both",
+    });
+    const currentAnimation = travelAnimation;
+    try { await currentAnimation.finished; } catch { /* a reset may cancel travel */ }
+    if (travelAnimation !== currentAnimation) return;
+    currentAnimation.cancel();
+    travelAnimation = null;
+    perch.classList.remove("traveling-playful");
+  }
+  isRelocating = false;
+  perch.classList.remove("relocating");
+  updateUrgencyCue();
+  showToast(`Perch moved to the ${placementLabels[placement]}`);
 }
 
 function escapeHTML(value) {
@@ -109,6 +224,7 @@ function renderRail() {
       showDetail(button.dataset.sessionId);
     });
   });
+  requestAnimationFrame(updateUrgencyCue);
 }
 
 function row(session) {
@@ -202,6 +318,7 @@ function renderDetail() {
 
 function render() {
   perch.dataset.mode = mode;
+  perch.dataset.placement = placement;
   eyes.classList.toggle("attention", sessions.some((session) => session.needsAction));
   renderRail();
   if (mode === "overview") renderOverview();
@@ -241,7 +358,11 @@ function showToast(message) {
   toastTimer = window.setTimeout(() => toast.classList.remove("visible"), 1800);
 }
 
-perch.addEventListener("mouseenter", () => { if (!pinned && mode === "collapsed") showOverview(); window.clearTimeout(collapseTimer); });
+perch.addEventListener("mouseenter", () => {
+  if (isRelocating) return;
+  if (!pinned && mode === "collapsed") showOverview();
+  window.clearTimeout(collapseTimer);
+});
 perch.addEventListener("mouseleave", () => { if (!pinned) collapseTimer = window.setTimeout(collapse, 320); });
 eyes.addEventListener("click", (event) => {
   event.stopPropagation();
@@ -268,13 +389,51 @@ document.addEventListener("pointermove", (event) => {
   });
 });
 document.addEventListener("pointerleave", () => { cursorNear = false; });
-document.addEventListener("pointerdown", (event) => { if (pinned && !perch.contains(event.target)) collapse(); });
-document.addEventListener("keydown", (event) => { if (event.key === "Escape" && mode !== "collapsed") collapse(); });
+document.addEventListener("pointerdown", (event) => {
+  if (movePickerOpen && !dockPicker.contains(event.target) && event.target !== moveButton) closeDockPicker();
+  if (pinned && !perch.contains(event.target)) collapse();
+});
+document.addEventListener("keydown", (event) => {
+  if (event.key !== "Escape") return;
+  if (movePickerOpen) closeDockPicker();
+  else if (mode !== "collapsed") collapse();
+});
+window.addEventListener("resize", () => requestAnimationFrame(updateUrgencyCue));
+
+urgencyButton.addEventListener("click", () => {
+  urgencyMode = urgencyModes[(urgencyModes.indexOf(urgencyMode) + 1) % urgencyModes.length];
+  updatePrototypeControls();
+  updateUrgencyCue();
+  showToast(urgencyMode === "quiet" ? "Urgency character is off" : `${titleCase(urgencyMode)} cue preview`);
+});
+travelButton.addEventListener("click", () => {
+  travelStyle = travelStyles[(travelStyles.indexOf(travelStyle) + 1) % travelStyles.length];
+  updatePrototypeControls();
+  showToast(travelStyle === "playful" ? "Playful travel enabled" : "Clean glide enabled");
+});
+moveButton.addEventListener("click", () => {
+  movePickerOpen = !movePickerOpen;
+  updatePrototypeControls();
+  if (movePickerOpen) showToast("Choose where Perch should dock");
+});
+dockPicker.querySelectorAll("[data-placement]").forEach((button) => {
+  button.addEventListener("click", () => movePerch(button.dataset.placement));
+});
 resetButton.addEventListener("click", () => {
+  travelAnimation?.cancel();
+  travelAnimation = null;
+  isRelocating = false;
+  perch.classList.remove("traveling-playful", "relocating");
   sessions = initialSessions.map((session) => ({ ...session }));
+  placement = "right";
+  urgencyMode = "quiet";
+  travelStyle = "glide";
+  movePickerOpen = false;
   collapse();
+  updatePrototypeControls();
   showToast("Prototype reset");
 });
 render();
+updatePrototypeControls();
 scheduleBlink();
 scheduleSaccade();

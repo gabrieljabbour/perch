@@ -17,10 +17,17 @@
         <span class="prototype-dot" aria-hidden="true"></span>
         <div class="prototype-copy">
           <strong>Perch interaction prototype</strong>
-          <span>Fake sessions · hover or click Perch</span>
+          <span>Fake sessions · test personality and screen placement</span>
         </div>
-        <button id="resetPrototype" type="button">Reset</button>
+        <div class="prototype-actions">
+          <button id="urgencyMode" type="button">Urgency: Quiet</button>
+          <button id="travelMode" type="button">Travel: Glide</button>
+          <button id="movePerch" type="button" aria-pressed="false">Move Perch</button>
+          <button id="resetPrototype" type="button">Reset</button>
+        </div>
       </section>
+
+      <div class="screen-notch" aria-hidden="true"></div>
 
       <section class="ambient-window editor-window" aria-hidden="true">
         <div class="window-bar"><i></i><i></i><i></i><span>Terminal — perch</span></div>
@@ -46,6 +53,7 @@
       class="perch"
       id="perch"
       data-mode="collapsed"
+      data-placement="right"
       aria-label="Perch session manager"
     >
       <section class="surface" aria-live="polite">
@@ -58,7 +66,22 @@
         </button>
         <div class="cube-list" id="cubeList"></div>
       </nav>
+      <span class="urgent-pointer" id="urgentPointer" aria-hidden="true"><i></i></span>
+      <span class="urgent-flag" id="urgentFlag" aria-hidden="true"><i></i></span>
+      <span class="travel-limbs" aria-hidden="true">
+        <i class="travel-arm travel-arm-left"></i>
+        <i class="travel-arm travel-arm-right"></i>
+        <i class="travel-leg travel-leg-left"></i>
+        <i class="travel-leg travel-leg-right"></i>
+      </span>
     </aside>
+
+    <div class="dock-picker" id="dockPicker" aria-hidden="true">
+      <button class="dock-target dock-right" type="button" data-placement="right"><span>Right bezel</span></button>
+      <button class="dock-target dock-left" type="button" data-placement="left"><span>Left bezel</span></button>
+      <button class="dock-target dock-top" type="button" data-placement="top"><span>Top notch</span></button>
+      <button class="dock-target dock-bottom" type="button" data-placement="bottom"><span>Bottom</span></button>
+    </div>
 
     <div class="toast" id="toast" role="status" aria-live="polite"></div>
 

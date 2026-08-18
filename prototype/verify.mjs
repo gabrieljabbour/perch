@@ -22,6 +22,12 @@ const requirements = [
   [js.includes("scheduleBlink"), "missing friendly irregular blinking"],
   [js.includes("scheduleSaccade"), "missing quiet idle glances"],
   [js.includes('addEventListener("pointermove"'), "missing playful eye tracking"],
+  [html.includes('id="dockPicker"'), "missing screen-placement picker"],
+  [html.includes('id="urgencyMode"'), "missing optional urgency personality control"],
+  [css.includes('[data-placement="top"]'), "missing adaptive top placement"],
+  [css.includes('.urgent-pointer'), "missing optional pointing cue"],
+  [css.includes('.traveling-playful'), "missing playful relocation treatment"],
+  [js.includes("movePerch"), "missing relocation interaction"],
   [openAILogo.includes("<svg"), "missing official OpenAI logo asset"],
 ];
 const failures = requirements.filter(([passes]) => !passes).map(([, message]) => message);
