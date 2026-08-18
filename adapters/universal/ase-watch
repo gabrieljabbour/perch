@@ -61,6 +61,11 @@ SOCK_PATH = os.path.join(ASE_HOME, "events.sock")
 STATE_PATH = os.path.join(ASE_HOME, ".ase-watch-state.json")
 
 TAIL_BYTES = 128 * 1024
+# Codex records can contain multi-megabyte tool results and compacted context.
+# On watcher startup, expand the recovery window until a lifecycle event is
+# found; after that, Codex follows the file incrementally and retains the last
+# lifecycle state instead of trying to rediscover it in a fixed-size tail.
+CODEX_RECOVERY_MAX_BYTES = 64 * 1024 * 1024
 # Codex's first session_meta record can exceed 16 KiB (tool/plugin config lives in
 # it). Truncating that one line made JSON parsing fail, so cwd was cached as empty
 # forever and the session could never be matched back to its terminal.
@@ -96,7 +101,8 @@ GENERIC_SUMMARIES = {
     "session open, awaiting input", "turn complete, awaiting input",
     "waiting for next instruction", "finished current task",
     "needs your input", "claude is waiting for your input",
-    "hi", "hello", "hi there",
+    "hi", "hello", "hi there", "yes", "no", "ok", "okay", "sure",
+    "sounds good", "go ahead",
 }
 
 
@@ -142,6 +148,28 @@ def read_head(path, nbytes=HEAD_BYTES):
     except OSError:
         return []
     return chunk.decode("utf-8", "replace").splitlines()
+
+
+def read_complete_range(path, start=0):
+    """Complete JSONL records from byte offset `start`, plus the next offset.
+
+    The returned offset stops immediately after the last newline. A record that
+    is still being appended is therefore retried on the next watcher cycle.
+    """
+    try:
+        size = os.path.getsize(path)
+        if start < 0 or start > size:
+            start = 0
+        with open(path, "rb") as f:
+            f.seek(start)
+            chunk = f.read()
+    except OSError:
+        return [], start
+    last_newline = chunk.rfind(b"\n")
+    if last_newline < 0:
+        return [], start
+    complete = chunk[:last_newline + 1]
+    return complete.decode("utf-8", "replace").splitlines(), start + len(complete)
 
 
 def jsonl(lines):
@@ -425,16 +453,29 @@ class Codex(Harness):
         pat = os.path.expanduser("~/.codex/sessions/**/rollout-*.jsonl")
         return glob.glob(pat, recursive=True)
 
+    def __init__(self):
+        super().__init__()
+        self._stream_cache = {}
+
     def _meta(self, path):
         if path in self._head_cache:
             return self._head_cache[path]
-        session, cwd = "", ""
+        session, cwd, is_subagent = "", "", False
         for rec in jsonl(read_head(path)):
             if rec.get("type") == "session_meta":
                 p = rec.get("payload") if isinstance(rec.get("payload"), dict) else {}
+                source = p.get("source") if isinstance(p.get("source"), dict) else {}
+                is_subagent = p.get("thread_source") == "subagent" or "subagent" in source
                 session = p.get("session_id") or p.get("id") or ""
                 cwd = p.get("cwd") or ""
                 break
+        if is_subagent:
+            # Codex subagents inherit their parent's session_id. Surfacing them
+            # would both duplicate the user's chat and let an old child result
+            # overwrite the live parent registry record.
+            meta = ("", cwd)
+            self._head_cache[path] = meta
+            return meta
         if not session:
             # Fall back to the uuid embedded in the filename.
             m = re.search(r"rollout-[\dT:-]*-([0-9a-f-]{36})\.jsonl$", os.path.basename(path))
@@ -443,14 +484,84 @@ class Codex(Harness):
         self._head_cache[path] = meta
         return meta
 
+    @classmethod
+    def _has_lifecycle(cls, lines):
+        for rec in jsonl(lines):
+            p = rec.get("payload") if isinstance(rec.get("payload"), dict) else {}
+            if p.get("type") in cls.MAP:
+                return True
+        return False
+
+    def _recover(self, path):
+        """Find recent Codex state once, then leave ongoing work to the cursor."""
+        try:
+            size = os.path.getsize(path)
+        except OSError:
+            return [], 0
+        window = min(TAIL_BYTES, max(size, 1))
+        while True:
+            start = max(0, size - window)
+            lines, offset = read_complete_range(path, start)
+            # The first record is partial whenever recovery starts mid-file.
+            if start > 0 and lines:
+                lines = lines[1:]
+            if self._has_lifecycle(lines) or start == 0 or window >= CODEX_RECOVERY_MAX_BYTES:
+                return lines, offset
+            window = min(window * 2, CODEX_RECOVERY_MAX_BYTES)
+
+    def _records_since_last_observation(self, path):
+        cached = self._stream_cache.get(path)
+        try:
+            size = os.path.getsize(path)
+        except OSError:
+            return [], None
+        if cached is None or cached["offset"] > size:
+            lines, offset = self._recover(path)
+            cached = {
+                "offset": offset,
+                "state": None,
+                "summary": "",
+                "task": "",
+                "answer": "",
+            }
+            self._stream_cache[path] = cached
+            return lines, cached
+        lines, offset = read_complete_range(path, cached["offset"])
+        cached["offset"] = offset
+        return lines, cached
+
+    @staticmethod
+    def _item_text(item):
+        content = item.get("content") if isinstance(item.get("content"), list) else []
+        for block in content:
+            if isinstance(block, dict) and isinstance(block.get("text"), str):
+                candidate = oneline(block["text"])
+                if candidate:
+                    return candidate
+        return ""
+
     def observe(self, path):
         session, cwd = self._meta(path)
         if not session:
             return None
-        state, summary, task, answer = None, "", "", ""
-        for rec in jsonl(read_tail(path)):
+        lines, cached = self._records_since_last_observation(path)
+        if cached is None:
+            return None
+        state = cached["state"]
+        summary = cached["summary"]
+        task = cached["task"]
+        answer = cached["answer"]
+        for rec in jsonl(lines):
             p = rec.get("payload") if isinstance(rec.get("payload"), dict) else {}
             ptype = p.get("type")
+            if ptype == "item_completed":
+                item = p.get("item") if isinstance(p.get("item"), dict) else {}
+                if item.get("type") == "UserMessage":
+                    task = self._item_text(item) or task
+                    continue
+                if item.get("type") == "AgentMessage":
+                    answer = self._item_text(item) or answer
+                    continue
             if ptype == "agent_message":
                 answer = oneline(p.get("message")) or answer
                 continue
@@ -471,6 +582,7 @@ class Codex(Harness):
                 summary = oneline(p.get("message") or p.get("command") or "needs your approval")
             elif mapped in ("failed", "blocked"):
                 summary = oneline(p.get("message") or mapped)
+        cached.update(state=state, summary=summary, task=task, answer=answer)
         if state is None:
             state, summary = "spawned", task or answer or "session started"
         elif state == "working":

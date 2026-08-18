@@ -25,6 +25,9 @@ class SummaryExtractionTests(unittest.TestCase):
             "Implemented Prefs.swift",
         )
 
+    def test_short_acknowledgement_is_not_used_as_a_task_summary(self):
+        self.assertFalse(watcher.meaningful_summary("yes"))
+
     def test_amplifier_keeps_task_when_generic_tool_and_idle_events_follow(self):
         path = self.write_jsonl([
             {"event": "prompt:submit", "data": {"prompt": "Improve session summaries"}},
@@ -63,6 +66,62 @@ class SummaryExtractionTests(unittest.TestCase):
         observation = watcher.Codex().observe(path)
         self.assertEqual(observation.event, "idle")
         self.assertEqual(observation.summary, "Implemented deterministic cleanup.")
+
+    def test_codex_recovers_and_retains_working_state_past_large_records(self):
+        path = self.write_jsonl([
+            {"type": "session_meta", "payload": {"id": "codex-session", "cwd": "/tmp/project"}},
+            {"payload": {"type": "task_started"}},
+            {"type": "event_msg", "payload": {
+                "type": "item_completed",
+                "item": {
+                    "type": "UserMessage",
+                    "content": [{"type": "text", "text": "Fix live status tracking"}],
+                },
+            }},
+            {"type": "response_item", "payload": {
+                "type": "reasoning",
+                "encrypted_content": "x" * (watcher.TAIL_BYTES * 2),
+            }},
+        ])
+        harness = watcher.Codex()
+
+        working = harness.observe(path)
+        self.assertEqual(working.event, "working")
+        self.assertEqual(working.summary, "Fix live status tracking")
+
+        with open(path, "a") as handle:
+            handle.write(json.dumps({
+                "type": "response_item",
+                "payload": {"type": "reasoning", "encrypted_content": "y" * (watcher.TAIL_BYTES * 2)},
+            }) + "\n")
+        still_working = harness.observe(path)
+        self.assertEqual(still_working.event, "working")
+
+        with open(path, "a") as handle:
+            handle.write(json.dumps({
+                "payload": {
+                    "type": "task_complete",
+                    "last_agent_message": "Fixed live status tracking.",
+                },
+            }) + "\n")
+        completed = harness.observe(path)
+        self.assertEqual(completed.event, "idle")
+        self.assertEqual(completed.summary, "Fixed live status tracking.")
+
+    def test_codex_ignores_subagent_transcripts_that_inherit_parent_session_id(self):
+        path = self.write_jsonl([
+            {"type": "session_meta", "payload": {
+                "session_id": "parent-session",
+                "id": "child-session",
+                "cwd": "/tmp/project",
+                "thread_source": "subagent",
+                "source": {"subagent": {"thread_spawn": {"parent_thread_id": "parent-session"}}},
+            }},
+            {"payload": {"type": "task_started"}},
+            {"payload": {"type": "task_complete", "last_agent_message": "Child finished."}},
+        ])
+
+        self.assertIsNone(watcher.Codex().observe(path))
 
 
 if __name__ == "__main__":
