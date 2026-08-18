@@ -1,0 +1,18 @@
+import { readFile } from "node:fs/promises";
+
+const [html, css, js] = await Promise.all([
+  readFile(new URL("index.html", import.meta.url), "utf8"),
+  readFile(new URL("styles.css", import.meta.url), "utf8"),
+  readFile(new URL("app.js", import.meta.url), "utf8"),
+]);
+const requirements = [
+  [html.includes('id="perch"'), "missing Perch surface"],
+  [html.includes('id="cubeList"'), "missing session rail"],
+  [css.includes('[data-mode="overview"]'), "missing overview state styles"],
+  [css.includes('[data-mode="detail"]'), "missing detail state styles"],
+  [js.includes("showDetail"), "missing pinned detail interaction"],
+  [js.includes("renameForm"), "missing rename interaction"],
+];
+const failures = requirements.filter(([passes]) => !passes).map(([, message]) => message);
+if (failures.length) { console.error(failures.join("\n")); process.exit(1); }
+console.log("Prototype structure verified.");

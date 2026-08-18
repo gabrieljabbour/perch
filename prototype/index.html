@@ -1,0 +1,66 @@
+<!doctype html>
+<html lang="en">
+  <head>
+    <meta charset="UTF-8" />
+    <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+    <meta name="theme-color" content="#111315" />
+    <title>Perch — unified notch prototype</title>
+    <meta
+      name="description"
+      content="An interaction prototype for Perch's unified session overview and detail notch."
+    />
+    <link rel="stylesheet" href="styles.css" />
+  </head>
+  <body>
+    <main class="desktop" aria-label="Simulated desktop">
+      <section class="prototype-note" aria-label="Prototype information">
+        <span class="prototype-dot" aria-hidden="true"></span>
+        <div>
+          <strong>Perch interaction prototype</strong>
+          <span>Fake sessions · hover or click the notch</span>
+        </div>
+        <button id="resetPrototype" type="button">Reset</button>
+      </section>
+
+      <section class="ambient-window editor-window" aria-hidden="true">
+        <div class="window-bar"><i></i><i></i><i></i><span>Terminal — perch</span></div>
+        <div class="code-lines">
+          <span class="wide"></span><span></span><span class="medium"></span>
+          <span class="short"></span><span class="wide"></span><span></span>
+          <span class="medium"></span><span class="short"></span>
+        </div>
+      </section>
+
+      <section class="ambient-window chat-window" aria-hidden="true">
+        <div class="window-bar"><i></i><i></i><i></i><span>Messages</span></div>
+        <div class="message incoming"></div>
+        <div class="message outgoing"></div>
+        <div class="message incoming small"></div>
+        <div class="message outgoing medium"></div>
+      </section>
+
+      <p class="desktop-caption">Your work stays behind Perch—not inside it.</p>
+    </main>
+
+    <aside
+      class="perch"
+      id="perch"
+      data-mode="collapsed"
+      aria-label="Perch session manager"
+    >
+      <section class="surface" aria-live="polite">
+        <div class="surface-inner" id="surface"></div>
+      </section>
+      <nav class="rail" aria-label="Agent sessions">
+        <button class="eyes" id="eyes" type="button" aria-label="Show session overview">
+          <span></span><span></span>
+        </button>
+        <div class="cube-list" id="cubeList"></div>
+      </nav>
+    </aside>
+
+    <div class="toast" id="toast" role="status" aria-live="polite"></div>
+
+    <script src="app.js"></script>
+  </body>
+</html>

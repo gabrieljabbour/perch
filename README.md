@@ -28,6 +28,7 @@ Useful commands:
 ```bash
 tools/perch-dev status      # installation and live-session summary
 tools/perch-dev demo        # synthetic sessions for visual inspection
+tools/perch-dev prototype   # local browser prototype for the next interaction model
 tools/perch-dev check       # deterministic UI geometry checks
 tools/perch-dev uninstall   # remove hooks and the watcher
 ```
@@ -35,6 +36,10 @@ tools/perch-dev uninstall   # remove hooks and the watcher
 Build output lives in `~/Library/Caches/Perch/build`, not inside this iCloud-synced
 repository. This avoids syncing thousands of compiler-cache files and prevents old
 absolute module-cache paths from breaking builds when the project moves.
+
+The intentionally separate `prototype/` directory contains fake data and does
+not connect to the live session registry. It is used to settle interaction ideas
+before translating them into the native app.
 
 ## Interaction
 

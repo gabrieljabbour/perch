@@ -1,0 +1,7 @@
+{
+  "name": "perch-unified-notch-prototype",
+  "private": true,
+  "scripts": {
+    "build": "node --check app.js && node verify.mjs"
+  }
+}

@@ -14,6 +14,7 @@ usage: tools/perch-dev <command>
   build       build into ~/Library/Caches/Perch/build
   run         build, then start/restart the real app LaunchAgent
   demo        build, then run synthetic sessions
+  prototype   run the local unified-notch browser prototype
   check       build, then run deterministic UI geometry checks
   install     install/migrate Claude hooks and the Codex/Amplifier watcher
   uninstall   stop the app and remove Claude hooks plus the watcher
@@ -37,6 +38,10 @@ case "${1:-}" in
   demo)
     build
     PERCH_DEMO=1 exec "$BINARY"
+    ;;
+  prototype)
+    cd "$ROOT/prototype"
+    exec /usr/bin/python3 -m http.server "${PERCH_PROTOTYPE_PORT:-4173}" --bind 127.0.0.1
     ;;
   check)
     build

@@ -1,0 +1,197 @@
+const initialSessions = [
+  { id: "amplifier", name: "Amplifier", agent: "Claude Code", folder: "~/dev/amplifier-app-tui", state: "needs", status: "Needs approval", summary: "Auto-mode setup flagged permission rules for review.", age: "3m", needsAction: true },
+  { id: "voice", name: "Voice", agent: "Codex", folder: "~/Documents/Codex/realtime-voice-chat", state: "working", status: "Working", summary: "Connecting streaming responses to the microphone controls.", age: "now", needsAction: false },
+  { id: "perch", name: "Perch", agent: "Codex", folder: "~/Desktop/codeProjects/perch", state: "working", status: "Working", summary: "Prototyping a clearer session navigation model.", age: "1m", needsAction: false },
+  { id: "website", name: "Website", agent: "Amplifier", folder: "~/jabbour-agency", state: "ready", status: "Ready", summary: "Turn complete, ready for your next prompt.", age: "8m", needsAction: false },
+  { id: "home", name: "Home", agent: "Claude Code", folder: "~", state: "ready", status: "Ready", summary: "Waiting at the prompt.", age: "14m", needsAction: false },
+];
+
+let sessions = initialSessions.map((session) => ({ ...session }));
+let mode = "collapsed";
+let pinned = false;
+let selectedID = null;
+let editingName = false;
+let collapseTimer = null;
+let toastTimer = null;
+
+const perch = document.querySelector("#perch");
+const surface = document.querySelector("#surface");
+const cubeList = document.querySelector("#cubeList");
+const eyes = document.querySelector("#eyes");
+const toast = document.querySelector("#toast");
+const resetButton = document.querySelector("#resetPrototype");
+
+function escapeHTML(value) {
+  return String(value)
+    .replaceAll("&", "&amp;")
+    .replaceAll("<", "&lt;")
+    .replaceAll(">", "&gt;")
+    .replaceAll('"', "&quot;")
+    .replaceAll("'", "&#039;");
+}
+
+function glyph(session) {
+  if (session.state === "working") return "↯";
+  if (session.state === "ready") return "z";
+  return "✓";
+}
+
+function updatedText(age) {
+  return age === "now" ? "updated now" : `updated ${age} ago`;
+}
+
+function renderRail() {
+  cubeList.innerHTML = sessions.map((session) => `
+    <button class="cube ${session.state}" type="button" data-session-id="${escapeHTML(session.id)}"
+      aria-label="${escapeHTML(session.name)} — ${escapeHTML(session.status)}"
+      aria-current="${selectedID === session.id ? "true" : "false"}"
+      title="${escapeHTML(session.name)} · ${escapeHTML(session.status)}"></button>
+  `).join("");
+  cubeList.querySelectorAll(".cube").forEach((button) => {
+    button.addEventListener("click", (event) => {
+      event.stopPropagation();
+      showDetail(button.dataset.sessionId);
+    });
+  });
+}
+
+function row(session) {
+  return `
+    <button class="session-row" type="button" data-session-id="${escapeHTML(session.id)}">
+      <span class="row-glyph ${session.state}" aria-hidden="true">${glyph(session)}</span>
+      <span class="row-main">
+        <span class="row-titleline"><span class="row-title">${escapeHTML(session.name)}</span><span class="row-agent">${escapeHTML(session.agent)}</span></span>
+        <span class="row-summary">${escapeHTML(session.summary)}</span>
+      </span>
+      <span class="row-age">${escapeHTML(session.age)}</span>
+    </button>
+  `;
+}
+
+function group(label, items) {
+  if (!items.length) return "";
+  return `<section class="group" aria-label="${escapeHTML(label)}"><h2 class="group-label">${escapeHTML(label)} <span>${items.length}</span></h2>${items.map(row).join("")}</section>`;
+}
+
+function renderOverview() {
+  const needs = sessions.filter((session) => session.needsAction);
+  const working = sessions.filter((session) => session.state === "working");
+  const ready = sessions.filter((session) => !session.needsAction && session.state !== "working");
+  surface.innerHTML = `
+    <div class="surface-header">
+      <div class="surface-heading"><h1>Sessions</h1><p>${sessions.length} live · ${needs.length ? `${needs.length} needs you` : "nothing needs you"}</p></div>
+      <span class="spacer"></span>
+      ${pinned ? '<button class="icon-button" type="button" data-action="collapse" aria-label="Collapse Perch">×</button>' : ""}
+    </div>
+    ${group("Needs you", needs)}${group("Working", working)}${group("Ready", ready)}
+    <p class="overview-footer">Click a session to pin its details</p>
+  `;
+  surface.querySelectorAll(".session-row").forEach((button) => button.addEventListener("click", () => showDetail(button.dataset.sessionId)));
+  surface.querySelector('[data-action="collapse"]')?.addEventListener("click", collapse);
+}
+
+function renderDetail() {
+  const session = sessions.find((item) => item.id === selectedID);
+  if (!session) return collapse();
+  if (editingName) {
+    surface.innerHTML = `
+      <div class="surface-header"><button class="icon-button" type="button" data-action="cancel-rename" aria-label="Cancel renaming">←</button><div class="surface-heading"><h1>Rename session</h1><p>Use one memorable word</p></div></div>
+      <form class="rename-form" id="renameForm">
+        <label for="sessionName">One-word label</label>
+        <input id="sessionName" name="sessionName" value="${escapeHTML(session.name)}" maxlength="18" autocomplete="off" />
+        <p class="form-error" id="renameError"></p>
+        <div class="rename-buttons"><button class="primary" type="submit">Save name</button><button class="secondary" type="button" data-action="cancel-rename">Cancel</button></div>
+      </form>`;
+    const form = surface.querySelector("#renameForm");
+    const input = surface.querySelector("#sessionName");
+    const error = surface.querySelector("#renameError");
+    requestAnimationFrame(() => { input.focus(); input.select(); });
+    form.addEventListener("submit", (event) => {
+      event.preventDefault();
+      const value = input.value.trim();
+      if (!value || /\s/.test(value)) { error.textContent = "Keep this label to one word."; return; }
+      session.name = value;
+      editingName = false;
+      render();
+      showToast(`Renamed to ${value}`);
+    });
+    surface.querySelectorAll('[data-action="cancel-rename"]').forEach((button) => button.addEventListener("click", () => { editingName = false; render(); }));
+    return;
+  }
+  surface.innerHTML = `
+    <div class="surface-header"><button class="icon-button" type="button" data-action="back" aria-label="Back to all sessions">←</button><span class="spacer"></span><button class="icon-button" type="button" data-action="collapse" aria-label="Collapse Perch">×</button></div>
+    <section class="detail" aria-label="${escapeHTML(session.name)} session details">
+      <div><div class="detail-title-row"><h1>${escapeHTML(session.name)}</h1><button class="rename-trigger" type="button" data-action="rename">Rename</button></div><div class="detail-meta"><span class="agent-chip">${escapeHTML(session.agent)}</span><span class="folder">${escapeHTML(session.folder)}</span></div></div>
+      <div class="status-card"><div class="status-line"><span class="status-dot ${session.state}" aria-hidden="true"></span><span class="status-label">${escapeHTML(session.status)}</span><span class="status-age">${escapeHTML(updatedText(session.age))}</span></div><p class="detail-summary">${escapeHTML(session.summary)}</p></div>
+      <div class="detail-actions"><button class="primary" type="button" data-action="open">Open session</button>${session.needsAction ? '<button class="secondary" type="button" data-action="snooze">Snooze 15m</button>' : ""}<span class="shortcut">esc to close</span></div>
+    </section>`;
+  surface.querySelector('[data-action="back"]').addEventListener("click", () => { selectedID = null; mode = "overview"; pinned = true; render(); });
+  surface.querySelector('[data-action="collapse"]').addEventListener("click", collapse);
+  surface.querySelector('[data-action="rename"]').addEventListener("click", () => { editingName = true; render(); });
+  surface.querySelector('[data-action="open"]').addEventListener("click", () => { showToast(`Opening ${session.name}…`); window.setTimeout(collapse, 240); });
+  surface.querySelector('[data-action="snooze"]')?.addEventListener("click", () => {
+    session.needsAction = false;
+    session.state = "ready";
+    session.status = "Snoozed";
+    session.summary = "Hidden from Needs you for the next 15 minutes.";
+    session.age = "now";
+    showToast(`${session.name} snoozed for 15 minutes`);
+    selectedID = null;
+    mode = "overview";
+    pinned = true;
+    render();
+  });
+}
+
+function render() {
+  perch.dataset.mode = mode;
+  renderRail();
+  if (mode === "overview") renderOverview();
+  if (mode === "detail") renderDetail();
+  if (mode === "collapsed") surface.innerHTML = "";
+}
+
+function showOverview({ pin = false } = {}) {
+  window.clearTimeout(collapseTimer);
+  if (mode === "detail" && pinned) return;
+  mode = "overview";
+  pinned = pin;
+  selectedID = null;
+  editingName = false;
+  render();
+}
+function showDetail(id) {
+  window.clearTimeout(collapseTimer);
+  selectedID = id;
+  mode = "detail";
+  pinned = true;
+  editingName = false;
+  render();
+}
+function collapse() {
+  window.clearTimeout(collapseTimer);
+  mode = "collapsed";
+  pinned = false;
+  selectedID = null;
+  editingName = false;
+  render();
+}
+function showToast(message) {
+  window.clearTimeout(toastTimer);
+  toast.textContent = message;
+  toast.classList.add("visible");
+  toastTimer = window.setTimeout(() => toast.classList.remove("visible"), 1800);
+}
+
+perch.addEventListener("mouseenter", () => { if (!pinned && mode === "collapsed") showOverview(); window.clearTimeout(collapseTimer); });
+perch.addEventListener("mouseleave", () => { if (!pinned) collapseTimer = window.setTimeout(collapse, 320); });
+eyes.addEventListener("click", (event) => {
+  event.stopPropagation();
+  if (mode === "collapsed") showOverview({ pin: true });
+  else if (!pinned) { pinned = true; render(); }
+  else collapse();
+});
+document.addEventListener("pointerdown", (event) => { if (pinned && !perch.contains(event.target)) collapse(); });
+document.addEventListener("keydown", (event) => { if (event.key === "Escape" && mode !== "collapsed") collapse(); });
+resetButton.addEventListener("click", () => { sessions = initialSessions.map((session) => ({ ...session })); collapse(); showToast("Prototype reset"); });
+render();
