@@ -56,7 +56,7 @@ STDIN_JSON="$STDIN_JSON" \
 SOCK="$SOCK" \
 SESSIONS_DIR="$SESSIONS_DIR" \
 "$PY" - <<'PYEOF' 2>/dev/null || true
-import json, os, socket, subprocess, sys, tempfile
+import json, os, re, socket, subprocess, sys, tempfile
 import socket as socket_mod
 from datetime import datetime, timezone
 
@@ -74,7 +74,12 @@ def s(v, default=""):
     return v if isinstance(v, str) else default
 
 def oneline(text, limit=80):
-    text = " ".join(s(text).split())
+    text = s(text)
+    text = re.sub(r"\x1b\[[0-?]*[ -/]*[@-~]", "", text)
+    text = re.sub(r"!\[([^\]]*)\]\([^)]+\)", r"\1", text)
+    text = re.sub(r"\[([^\]]+)\]\([^)]+\)", r"\1", text)
+    text = text.replace("```", "").replace("`", "")
+    text = " ".join(text.split())
     return text[: limit - 1] + "…" if len(text) > limit else text
 
 EVENT_MAP = {
@@ -92,17 +97,43 @@ session = s(payload.get("session_id")) or "unknown"
 cwd = s(payload.get("cwd"))
 project = os.path.basename(cwd.rstrip("/")) if cwd else ""
 
+previous_summary = ""
+previous_event = ""
+try:
+    with open(os.path.join(sessions_dir, session + ".json"), errors="replace") as f:
+        previous = json.load(f)
+    if previous.get("agent") == "claude-code":
+        previous_summary = oneline(previous.get("summary"))
+        previous_event = s(previous.get("event"))
+except Exception:
+    pass
+
+generic = {
+    "", "working", "working on prompt", "session started", "session ended",
+    "turn complete, awaiting input", "needs your input",
+    "claude is waiting for your input",
+}
+
+def meaningful(text):
+    return oneline(text).lower().rstrip(".") not in generic
+
 # Summary: the one line a human sees on the rail.
 if hook_event == "UserPromptSubmit":
     summary = oneline(payload.get("prompt", "")) or "working on prompt"
 elif hook_event == "Notification":
     summary = oneline(payload.get("message", "")) or "needs your input"
+    if not meaningful(summary) and meaningful(previous_summary):
+        summary = oneline("Needs input for: " + previous_summary)
 elif hook_event == "SessionStart":
     summary = "session started"
 elif hook_event == "Stop":
-    summary = "turn complete, awaiting input"
+    summary = oneline(payload.get("last_assistant_message", ""))
+    if not meaningful(summary) and previous_event in ("spawned", "working"):
+        summary = previous_summary if meaningful(previous_summary) else "turn complete, awaiting input"
+    elif not meaningful(summary):
+        summary = "turn complete, awaiting input"
 else:
-    summary = "session ended"
+    summary = previous_summary if meaningful(previous_summary) else "session ended"
 
 # Attention: needs_input is the only event allowed to ask for the user.
 # Permission prompts are time-sensitive (they block real work) -> high.

@@ -80,8 +80,42 @@ def now_iso():
 
 def oneline(text, limit=80):
     """One line, no newlines, <=limit chars — the rail shows exactly this."""
-    text = " ".join(str(text or "").split())
+    text = str(text or "")
+    text = re.sub(r"\x1b\[[0-?]*[ -/]*[@-~]", "", text)
+    text = re.sub(r"!\[([^\]]*)\]\([^)]+\)", r"\1", text)
+    text = re.sub(r"\[([^\]]+)\]\([^)]+\)", r"\1", text)
+    text = text.replace("```", "").replace("`", "")
+    text = text.replace("**", "").replace("__", "")
+    text = " ".join(text.split())
     return text[: limit - 1] + "…" if len(text) > limit else text
+
+
+GENERIC_SUMMARIES = {
+    "", "working", "working on prompt", "running tool", "running todo",
+    "session started", "session ended", "session closed",
+    "session open, awaiting input", "turn complete, awaiting input",
+    "waiting for next instruction", "finished current task",
+    "needs your input", "claude is waiting for your input",
+    "hi", "hello", "hi there",
+}
+
+
+def meaningful_summary(text):
+    normalized = oneline(text).lower().rstrip(".!? 👋")
+    return (normalized not in GENERIC_SUMMARIES
+            and "what can i help you with" not in normalized)
+
+
+def delegated_task(tool_input):
+    """Extract a bounded task phrase from a delegate instruction, not its payload."""
+    instruction = str(tool_input.get("instruction") or "").strip()
+    if not instruction:
+        return ""
+    job = re.search(r"(?i)\byour job\s*:\s*([^\n.]+)", instruction)
+    candidate = job.group(1) if job else re.split(r"[\n.]", instruction, maxsplit=1)[0]
+    candidate = re.sub(r"(?i)^you are (?:now )?(?:executing|implementing|building)\s+",
+                       "", candidate).strip()
+    return oneline(candidate)
 
 
 def read_tail(path, nbytes=TAIL_BYTES):
@@ -331,28 +365,41 @@ class Amplifier(Harness):
 
     def observe(self, path):
         session, cwd = self._meta(path)
-        state, summary = None, ""
+        state, task, activity, response = None, "", "", ""
         for rec in jsonl(read_tail(path)):
+            data = rec.get("data") if isinstance(rec.get("data"), dict) else {}
+            if rec.get("event") == "content_block:end":
+                block = data.get("block") if isinstance(data.get("block"), dict) else {}
+                if block.get("type") == "text" or data.get("block_type") == "text":
+                    response = oneline(block.get("text")) or response
+                continue
             mapped = self.MAP.get(rec.get("event"))
             if mapped is None:
                 continue
             state = mapped
-            data = rec.get("data") if isinstance(rec.get("data"), dict) else {}
             if rec.get("event") in ("prompt:submit", "execution:start"):
-                summary = oneline(data.get("prompt")) or "working"
+                candidate = oneline(data.get("prompt"))
+                if candidate:
+                    task, activity, response = candidate, "", ""
             elif rec.get("event") == "tool:pre":
                 tool = data.get("tool_name") or "tool"
                 ti = data.get("tool_input") if isinstance(data.get("tool_input"), dict) else {}
-                detail = ti.get("command") or ti.get("file_path") or ti.get("agent") or ""
-                summary = oneline(f"{tool}: {detail}" if detail else f"running {tool}")
-            elif mapped == "idle":
-                summary = "turn complete, awaiting input"
-            elif mapped == "ended":
-                summary = "session ended"
-            elif mapped == "spawned" and not summary:
-                summary = "session started"
+                path_hint = ti.get("file_path") or ti.get("path") or ""
+                agent_hint = str(ti.get("agent") or "").strip()
+                if path_hint:
+                    activity = oneline(f"Working in {os.path.basename(str(path_hint))}")
+                elif agent_hint:
+                    activity = delegated_task(ti) or oneline(f"Delegating to {agent_hint}")
         if state is None:
             return None
+        if state == "working":
+            summary = task or activity or response or "working"
+        elif state == "idle":
+            summary = response or task or "turn complete, awaiting input"
+        elif state == "ended":
+            summary = task or response or "session ended"
+        else:
+            summary = task or activity or response or state
         return Obs(session=session, agent=self.agent, event=state,
                    summary=summary or state, project=os.path.basename(cwd.rstrip("/")),
                    cwd=cwd, priority="low")
@@ -400,22 +447,24 @@ class Codex(Harness):
         session, cwd = self._meta(path)
         if not session:
             return None
-        state, summary = None, ""
+        state, summary, task, answer = None, "", "", ""
         for rec in jsonl(read_tail(path)):
             p = rec.get("payload") if isinstance(rec.get("payload"), dict) else {}
             ptype = p.get("type")
             if ptype == "agent_message":
-                summary = oneline(p.get("message")) or summary
+                answer = oneline(p.get("message")) or answer
                 continue
-            if ptype == "user_message" and not summary:
-                summary = oneline(p.get("message"))
+            if ptype == "user_message":
+                task = oneline(p.get("message")) or task
                 continue
             mapped = self.MAP.get(ptype)
             if mapped is None:
                 continue
             state = mapped
-            if ptype == "task_complete":
-                summary = oneline(p.get("last_agent_message")) or "turn complete, awaiting input"
+            if ptype == "task_started":
+                summary = task or summary or "working"
+            elif ptype == "task_complete":
+                summary = oneline(p.get("last_agent_message")) or answer or task or "turn complete, awaiting input"
             elif ptype == "turn_aborted":
                 summary = oneline("turn aborted (%s)" % (p.get("reason") or "interrupted"))
             elif mapped == "needs_input":
@@ -423,7 +472,11 @@ class Codex(Harness):
             elif mapped in ("failed", "blocked"):
                 summary = oneline(p.get("message") or mapped)
         if state is None:
-            state, summary = "spawned", summary or "session started"
+            state, summary = "spawned", task or answer or "session started"
+        elif state == "working":
+            summary = task or summary or answer or "working"
+        elif state == "idle" and not meaningful_summary(summary):
+            summary = answer or task or summary
         priority = "high" if state == "needs_input" else "low"
         return Obs(session=session, agent=self.agent, event=state,
                    summary=summary or state, project=os.path.basename(cwd.rstrip("/")),
@@ -627,6 +680,13 @@ def cycle(harnesses, emitter, window, cap, verbose=False):
     for obs in live:
         seen_now.add(obs.session)
         prev = emitter.state.get(obs.session)
+        previous_task = (prev or {}).get("task", "")
+        if not meaningful_summary(obs.summary) and previous_task:
+            obs.summary = ("Needs input for: " + previous_task
+                           if obs.event == "needs_input" else previous_task)
+        task_summary = (previous_task if obs.event == "needs_input" and previous_task
+                        else oneline(obs.summary) if meaningful_summary(obs.summary)
+                        else previous_task)
         fp = list(obs.fingerprint())
         if prev and prev.get("fp") == fp:
             continue                          # nothing changed; stay quiet
@@ -647,7 +707,8 @@ def cycle(harnesses, emitter, window, cap, verbose=False):
                 emitter.emit(spawn)
         if emitter.emit(obs):
             emitter.state[obs.session] = {"fp": fp, "agent": obs.agent,
-                                          "last": time.time()}
+                                          "last": time.time(),
+                                          "task": task_summary}
 
     # Retire: sessions we were tracking that have gone quiet past the window.
     for session in list(emitter.state.keys()):

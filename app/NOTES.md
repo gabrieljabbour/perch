@@ -38,6 +38,21 @@ prompts), **wrapping** (`ase-wrap`: any command at all; sees start/exit only).
 They coexist — `ase-watch` never overwrites a registry file another emitter
 owns, and skips Claude Code by default.
 
+## Deterministic summaries
+
+Perch does not use an LLM for session summaries. Emitters preserve the last
+meaningful task instead of overwriting it with lifecycle noise such as “turn
+complete,” and the native presentation layer removes Markdown paths, terminal
+formatting, conversational acknowledgments, and trailing explanation. Generic
+or empty input falls back to the truthful session state; it never invents work.
+
+Adapter fixtures live beside each emitter:
+
+```bash
+/usr/bin/python3 -m unittest adapters/claude-code/test_ase_emit.py \
+  adapters/universal/test_ase_watch.py
+```
+
 ```bash
 ../adapters/universal/ase-watch --list                  # what's supported
 ../adapters/universal/ase-watch --once --dry-run -v     # what it WOULD report
