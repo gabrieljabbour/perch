@@ -14,6 +14,7 @@ const requirements = [
   [js.includes("showDetail"), "missing pinned detail interaction"],
   [js.includes("renameForm"), "missing rename interaction"],
   [js.includes("agentMark"), "missing agent identity marks"],
+  [js.includes("stateBadge"), "missing explicit session state badges"],
   [openAILogo.includes("<svg"), "missing official OpenAI logo asset"],
 ];
 const failures = requirements.filter(([passes]) => !passes).map(([, message]) => message);

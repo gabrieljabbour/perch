@@ -2,8 +2,9 @@ const initialSessions = [
   { id: "amplifier", name: "Amplifier", agent: "Claude Code", folder: "~/dev/amplifier-app-tui", state: "needs", status: "Needs approval", summary: "Auto-mode setup flagged permission rules for review.", age: "3m", needsAction: true },
   { id: "voice", name: "Voice", agent: "Codex", folder: "~/Documents/Codex/realtime-voice-chat", state: "working", status: "Working", summary: "Connecting streaming responses to the microphone controls.", age: "now", needsAction: false },
   { id: "perch", name: "Perch", agent: "Codex", folder: "~/Desktop/codeProjects/perch", state: "working", status: "Working", summary: "Prototyping a clearer session navigation model.", age: "1m", needsAction: false },
-  { id: "website", name: "Website", agent: "Amplifier", folder: "~/jabbour-agency", state: "ready", status: "Ready", summary: "Turn complete, ready for your next prompt.", age: "8m", needsAction: false },
+  { id: "website", name: "Website", agent: "Amplifier", folder: "~/jabbour-agency", state: "done", status: "Done", summary: "Landing page changes are finished.", age: "8m", needsAction: false },
   { id: "home", name: "Home", agent: "Claude Code", folder: "~", state: "ready", status: "Ready", summary: "Waiting at the prompt.", age: "14m", needsAction: false },
+  { id: "images", name: "Images", agent: "Amplifier", folder: "~/image-pipeline", state: "problem", status: "Problem", summary: "The upload failed after the network connection dropped.", age: "2m", needsAction: false },
 ];
 
 let sessions = initialSessions.map((session) => ({ ...session }));
@@ -55,6 +56,18 @@ function updatedText(age) {
   return age === "now" ? "updated now" : `updated ${age} ago`;
 }
 
+function dominantSymbol(session) {
+  if (session.needsAction) return "✓";
+  if (session.state === "problem") return "×";
+  return "";
+}
+
+function stateBadge(session) {
+  const badges = { working: "↯", ready: "☾", done: "✓" };
+  const symbol = badges[session.state];
+  return symbol ? `<span class="state-badge ${session.state}" aria-hidden="true">${symbol}</span>` : "";
+}
+
 function renderRail() {
   cubeList.innerHTML = sessions.map((session) => `
     <button class="cube ${session.state}" type="button" data-session-id="${escapeHTML(session.id)}"
@@ -62,8 +75,8 @@ function renderRail() {
       aria-current="${selectedID === session.id ? "true" : "false"}"
       title="${escapeHTML(session.agent)} · ${escapeHTML(session.name)} · ${escapeHTML(session.status)}">
       ${brandMark(session)}
-      ${session.needsAction ? '<span class="cube-status" aria-hidden="true">✓</span>' : ""}
-      <span class="state-pip" aria-hidden="true"></span>
+      ${dominantSymbol(session) ? `<span class="cube-status" aria-hidden="true">${dominantSymbol(session)}</span>` : ""}
+      ${stateBadge(session)}
     </button>
   `).join("");
   cubeList.querySelectorAll(".cube").forEach((button) => {
@@ -77,7 +90,7 @@ function renderRail() {
 function row(session) {
   return `
     <button class="session-row" type="button" data-session-id="${escapeHTML(session.id)}">
-      <span class="row-glyph ${session.state}" aria-hidden="true">${brandMark(session)}${session.needsAction ? '<span class="row-status">✓</span>' : ""}</span>
+      <span class="row-glyph ${session.state}" aria-hidden="true">${brandMark(session)}${dominantSymbol(session) ? `<span class="row-status">${dominantSymbol(session)}</span>` : ""}${stateBadge(session)}</span>
       <span class="row-main">
         <span class="row-titleline"><span class="row-title">${escapeHTML(session.name)}</span><span class="row-agent">${escapeHTML(session.agent)}</span></span>
         <span class="row-summary">${escapeHTML(session.summary)}</span>
@@ -94,15 +107,16 @@ function group(label, items) {
 
 function renderOverview() {
   const needs = sessions.filter((session) => session.needsAction);
+  const problems = sessions.filter((session) => session.state === "problem");
   const working = sessions.filter((session) => session.state === "working");
-  const ready = sessions.filter((session) => !session.needsAction && session.state !== "working");
+  const ready = sessions.filter((session) => ["ready", "done"].includes(session.state));
   surface.innerHTML = `
     <div class="surface-header">
-      <div class="surface-heading"><h1>Sessions</h1><p>${sessions.length} live · ${needs.length ? `${needs.length} needs you` : "nothing needs you"}</p></div>
+      <div class="surface-heading"><h1>Sessions</h1><p>${sessions.length} live · ${needs.length ? `${needs.length} needs you` : "nothing needs you"}${problems.length ? ` · ${problems.length} problem` : ""}</p></div>
       <span class="spacer"></span>
       ${pinned ? '<button class="icon-button" type="button" data-action="collapse" aria-label="Collapse Perch">×</button>' : ""}
     </div>
-    ${group("Needs you", needs)}${group("Working", working)}${group("Ready", ready)}
+    ${group("Needs you", needs)}${group("Problems", problems)}${group("Working", working)}${group("Ready", ready)}
     <p class="overview-footer">Click a session to pin its details</p>
   `;
   surface.querySelectorAll(".session-row").forEach((button) => button.addEventListener("click", () => showDetail(button.dataset.sessionId)));

@@ -199,6 +199,7 @@ button { color: inherit; }
 .cube.working { border: 1px solid rgba(67,140,255,.52); background: #273a58; }
 .cube.ready { background: #62676e; }
 .cube.done { background: #28543b; }
+.cube.problem { background: #b24f38; }
 .brand-mark {
   display: inline-grid;
   place-items: center;
@@ -212,7 +213,8 @@ button { color: inherit; }
 .brand-mark.codex img { display: block; width: 14px; height: 14px; }
 .brand-mark.amplifier { font-family: ui-rounded, "SF Pro Rounded", sans-serif; font-size: 11px; font-weight: 900; }
 .cube-status { font-size: 12px; font-weight: 900; }
-.cube.needs > .brand-mark {
+.cube.needs > .brand-mark,
+.cube.problem > .brand-mark {
   position: absolute;
   left: 1px;
   bottom: 1px;
@@ -222,18 +224,26 @@ button { color: inherit; }
 }
 .cube.needs > .brand-mark.codex img,
 .row-glyph.needs > .brand-mark.codex img { filter: brightness(0); }
-.state-pip {
-  display: none;
+.cube.ready > .brand-mark,
+.row-glyph.ready > .brand-mark { opacity: .7; }
+.state-badge {
   position: absolute;
-  right: 2px;
-  top: 2px;
-  width: 5px;
-  height: 5px;
-  border: 1px solid rgba(17,19,21,.75);
+  right: -3px;
+  top: -3px;
+  width: 10px;
+  height: 10px;
+  display: grid;
+  place-items: center;
+  border: 1px solid #111315;
   border-radius: 50%;
+  color: white;
+  font-size: 7px;
+  font-weight: 900;
+  line-height: 1;
 }
-.cube.working .state-pip { display: block; background: #79aaff; }
-.cube.done .state-pip { display: block; background: #77e29c; }
+.state-badge.working { background: #438cff; }
+.state-badge.ready { background: #777d85; font-size: 8px; }
+.state-badge.done { background: #4ac878; color: #10351e; }
 
 .surface-header {
   height: 30px;
@@ -301,7 +311,9 @@ button { color: inherit; }
 .row-glyph.needs { color: #5d4700; background: var(--needs); }
 .row-glyph.working { border: 1px solid rgba(67,140,255,.52); background: #273a58; }
 .row-glyph.done { background: #28543b; }
-.row-glyph.needs > .brand-mark { position: absolute; left: 1px; bottom: 1px; min-width: 6px; font-size: 5px; opacity: .66; }
+.row-glyph.problem { background: #b24f38; }
+.row-glyph.needs > .brand-mark,
+.row-glyph.problem > .brand-mark { position: absolute; left: 1px; bottom: 1px; min-width: 6px; font-size: 5px; opacity: .66; }
 .row-status { font-size: 10px; font-weight: 900; }
 .row-main { min-width: 0; display: grid; gap: 2px; }
 .row-titleline { min-width: 0; display: flex; align-items: baseline; gap: 6px; }
@@ -342,6 +354,7 @@ button { color: inherit; }
 .status-dot.needs { background: var(--needs); }
 .status-dot.working { background: var(--working); }
 .status-dot.done { background: var(--done); }
+.status-dot.problem { background: #e2603c; }
 .status-label { font-size: 10px; font-weight: 700; }
 .status-age { margin-left: auto; color: var(--faint); font-size: 9px; }
 .detail-summary { margin: 0; color: rgba(255,255,255,.73); font-size: 12px; line-height: 1.42; }
