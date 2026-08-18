@@ -16,45 +16,21 @@ let collapseTimer = null;
 let toastTimer = null;
 let blinkTimer = null;
 let pointerFrame = null;
-let moodMode = "auto";
-
-const moodModes = ["auto", "playful", "focused", "concerned", "sleepy"];
 
 const perch = document.querySelector("#perch");
 const surface = document.querySelector("#surface");
 const cubeList = document.querySelector("#cubeList");
-const face = document.querySelector("#face");
+const eyes = document.querySelector("#eyes");
 const toast = document.querySelector("#toast");
 const resetButton = document.querySelector("#resetPrototype");
-const moodButton = document.querySelector("#cycleMood");
 
-function titleCase(value) {
-  return `${value.charAt(0).toUpperCase()}${value.slice(1)}`;
-}
-
-function automaticExpression() {
-  if (mode === "detail") return "focused";
-  if (mode === "overview") return "playful";
-  if (sessions.some((session) => session.needsAction || session.state === "problem")) return "concerned";
-  if (sessions.some((session) => session.state === "working")) return "focused";
-  return "sleepy";
-}
-
-function updateFace() {
-  const expression = moodMode === "auto" ? automaticExpression() : moodMode;
-  face.dataset.expression = expression;
-  face.title = moodMode === "auto" ? `Perch is ${expression}` : `${titleCase(moodMode)} expression preview`;
-  moodButton.textContent = `Mood: ${titleCase(moodMode)}`;
-  moodButton.setAttribute("aria-label", `Perch mood is ${moodMode}. Click to try the next mood.`);
-}
-
-function blinkFace() {
+function blinkEyes() {
   if (window.matchMedia("(prefers-reduced-motion: reduce)").matches) return;
   window.clearTimeout(blinkTimer);
-  face.classList.remove("blink");
+  eyes.classList.remove("blink");
   requestAnimationFrame(() => {
-    face.classList.add("blink");
-    blinkTimer = window.setTimeout(() => face.classList.remove("blink"), 125);
+    eyes.classList.add("blink");
+    blinkTimer = window.setTimeout(() => eyes.classList.remove("blink"), 115);
   });
 }
 
@@ -200,7 +176,6 @@ function renderDetail() {
 
 function render() {
   perch.dataset.mode = mode;
-  updateFace();
   renderRail();
   if (mode === "overview") renderOverview();
   if (mode === "detail") renderDetail();
@@ -215,7 +190,7 @@ function showOverview({ pin = false } = {}) {
   selectedID = null;
   editingName = false;
   render();
-  blinkFace();
+  blinkEyes();
 }
 function showDetail(id) {
   window.clearTimeout(collapseTimer);
@@ -224,7 +199,7 @@ function showDetail(id) {
   pinned = true;
   editingName = false;
   render();
-  blinkFace();
+  blinkEyes();
 }
 function collapse() {
   window.clearTimeout(collapseTimer);
@@ -243,7 +218,7 @@ function showToast(message) {
 
 perch.addEventListener("mouseenter", () => { if (!pinned && mode === "collapsed") showOverview(); window.clearTimeout(collapseTimer); });
 perch.addEventListener("mouseleave", () => { if (!pinned) collapseTimer = window.setTimeout(collapse, 320); });
-face.addEventListener("click", (event) => {
+eyes.addEventListener("click", (event) => {
   event.stopPropagation();
   if (mode === "collapsed") showOverview({ pin: true });
   else if (!pinned) { pinned = true; render(); }
@@ -252,27 +227,20 @@ face.addEventListener("click", (event) => {
 document.addEventListener("pointermove", (event) => {
   if (pointerFrame || window.matchMedia("(prefers-reduced-motion: reduce)").matches) return;
   pointerFrame = requestAnimationFrame(() => {
-    const bounds = face.getBoundingClientRect();
+    const bounds = eyes.getBoundingClientRect();
     const centerX = bounds.left + bounds.width / 2;
     const centerY = bounds.top + bounds.height / 2;
-    const x = Math.max(-1.6, Math.min(1.6, (event.clientX - centerX) / 120));
-    const y = Math.max(-1.25, Math.min(1.25, (event.clientY - centerY) / 140));
-    face.style.setProperty("--pupil-x", `${x}px`);
-    face.style.setProperty("--pupil-y", `${y}px`);
+    const x = Math.max(-1.25, Math.min(1.25, (event.clientX - centerX) / 180));
+    const y = Math.max(-1, Math.min(1, (event.clientY - centerY) / 200));
+    eyes.style.setProperty("--pupil-x", `${x}px`);
+    eyes.style.setProperty("--pupil-y", `${y}px`);
     pointerFrame = null;
   });
 });
 document.addEventListener("pointerdown", (event) => { if (pinned && !perch.contains(event.target)) collapse(); });
 document.addEventListener("keydown", (event) => { if (event.key === "Escape" && mode !== "collapsed") collapse(); });
-moodButton.addEventListener("click", () => {
-  const nextMood = (moodModes.indexOf(moodMode) + 1) % moodModes.length;
-  moodMode = moodModes[nextMood];
-  updateFace();
-  blinkFace();
-});
 resetButton.addEventListener("click", () => {
   sessions = initialSessions.map((session) => ({ ...session }));
-  moodMode = "auto";
   collapse();
   showToast("Prototype reset");
 });

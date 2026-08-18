@@ -17,9 +17,8 @@ const requirements = [
   [js.includes("class=\"clawd\""), "missing Claude Code crab mark"],
   [css.includes("--claude: #da7756"), "Claude crab must stay orange"],
   [css.includes("workBreath"), "missing working-state color motion"],
-  [html.includes('id="cycleMood"'), "missing prototype mood control"],
-  [html.includes('class="mouth"'), "missing Perch mouth"],
-  [css.includes('[data-expression="concerned"]'), "missing responsive Perch expressions"],
+  [html.includes('id="eyes"'), "missing Perch eyes"],
+  [css.includes('.eyes.blink'), "missing restrained eye animation"],
   [js.includes('addEventListener("pointermove"'), "missing playful eye tracking"],
   [openAILogo.includes("<svg"), "missing official OpenAI logo asset"],
 ];

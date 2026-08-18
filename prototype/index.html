@@ -19,10 +19,7 @@
           <strong>Perch interaction prototype</strong>
           <span>Fake sessions · hover or click Perch</span>
         </div>
-        <div class="prototype-actions">
-          <button id="cycleMood" type="button">Mood: Auto</button>
-          <button id="resetPrototype" type="button">Reset</button>
-        </div>
+        <button id="resetPrototype" type="button">Reset</button>
       </section>
 
       <section class="ambient-window editor-window" aria-hidden="true">
@@ -55,10 +52,9 @@
         <div class="surface-inner" id="surface"></div>
       </section>
       <nav class="rail" aria-label="Agent sessions">
-        <button class="face" id="face" type="button" aria-label="Show session overview">
-          <span class="eye eye-left" aria-hidden="true"><i></i></span>
-          <span class="eye eye-right" aria-hidden="true"><i></i></span>
-          <span class="mouth" aria-hidden="true"></span>
+        <button class="eyes" id="eyes" type="button" aria-label="Show session overview">
+          <span class="eye" aria-hidden="true"><i></i></span>
+          <span class="eye" aria-hidden="true"><i></i></span>
         </button>
         <div class="cube-list" id="cubeList"></div>
       </nav>
