@@ -9,6 +9,7 @@ struct TileView: View {
     let slot: Slot
     let now: Date            // store heartbeat — drives the waiting arc
     let queued: Bool         // in the attention queue right now (not snoozed/dismissed/low)
+    let pinned: Bool
     let onTap: () -> Void
     let consumeEmphasis: () -> Void
 
@@ -30,6 +31,14 @@ struct TileView: View {
             RoundedRectangle(cornerRadius: 6)
                 .fill(Color.red.opacity(flash))
         )
+        .overlay {
+            if pinned, slot.file != nil {
+                RoundedRectangle(cornerRadius: 8)
+                    .stroke(Color(red: 0.63, green: 0.51, blue: 1.0).opacity(0.9), lineWidth: 1.5)
+                    .padding(-3)
+                    .allowsHitTesting(false)
+            }
+        }
         .contentShape(Rectangle())
         .onTapGesture {
             if slot.file != nil { onTap() }

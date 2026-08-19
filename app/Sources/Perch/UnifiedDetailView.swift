@@ -9,6 +9,9 @@ struct UnifiedDetailView: View {
     let slot: Slot
     let now: Date
     let isRenaming: Bool
+    let historicalClosed: Bool
+    let resumable: Bool
+    let pinnedSession: Bool
     let actionMessage: String?
     let onBack: () -> Void
     let onCollapse: () -> Void
@@ -17,6 +20,7 @@ struct UnifiedDetailView: View {
     /// Returns false if persistence rejected the otherwise-valid alias.
     let onSaveRename: (String) -> Bool
     let onOpen: () -> Void
+    let onTogglePin: () -> Void
     let onSnooze: () -> Void
     let onDismiss: () -> Void
 
@@ -61,10 +65,15 @@ struct UnifiedDetailView: View {
                         .font(.system(size: 18, weight: .semibold))
                         .lineLimit(1)
                     Spacer(minLength: 4)
-                    Button("Rename", action: onBeginRename)
-                        .buttonStyle(.plain)
-                        .font(.system(size: 10, weight: .medium))
-                        .foregroundStyle(.secondary)
+                    HStack(spacing: 9) {
+                        Button(pinnedSession ? "Pinned" : "Pin to top", action: onTogglePin)
+                            .foregroundStyle(pinnedSession
+                                ? Color(red: 0.70, green: 0.62, blue: 1.0) : .secondary)
+                        Button("Rename", action: onBeginRename)
+                            .foregroundStyle(.secondary)
+                    }
+                    .buttonStyle(.plain)
+                    .font(.system(size: 10, weight: .medium))
                 }
 
                 HStack(spacing: 5) {
@@ -85,7 +94,7 @@ struct UnifiedDetailView: View {
                         .font(.system(size: 10, weight: .semibold))
                         .foregroundStyle(statusColor)
                         .frame(width: 13)
-                    Text(displayState.statusLabel)
+                    Text(statusLabel)
                         .font(.system(size: 11, weight: .semibold))
                         .foregroundStyle(statusColor)
                     Spacer(minLength: 4)
@@ -118,8 +127,19 @@ struct UnifiedDetailView: View {
             }
 
             VStack(spacing: 7) {
-                Button("Open session", action: onOpen)
+                Button(historicalClosed ? "Resume session" : "Open session", action: onOpen)
                     .buttonStyle(UnifiedPrimaryButtonStyle())
+                    .disabled(historicalClosed && !resumable)
+                    .opacity(historicalClosed && !resumable ? 0.42 : 1)
+
+                if historicalClosed {
+                    Text(resumable
+                         ? "This opens the exact saved conversation in Terminal."
+                         : "The local transcript is no longer available.")
+                        .font(.system(size: 9))
+                        .foregroundStyle(.tertiary)
+                        .frame(maxWidth: .infinity, alignment: .leading)
+                }
 
                 if isActionable {
                     HStack(spacing: 7) {
@@ -218,6 +238,10 @@ struct UnifiedDetailView: View {
 
     private var file: SessionFile? { slot.file }
     private var displayState: SessionDisplayState { SessionPresentation.displayState(for: slot) }
+    private var statusLabel: String {
+        historicalClosed ? (resumable ? "Closed · resumable" : "History unavailable")
+            : displayState.statusLabel
+    }
 
     private var projectName: String {
         SessionPresentation.projectName(project: file?.project ?? "", cwd: file?.cwd ?? "")

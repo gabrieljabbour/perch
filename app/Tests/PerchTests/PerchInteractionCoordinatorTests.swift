@@ -58,11 +58,23 @@ final class PerchInteractionCoordinatorTests: XCTestCase {
             .pinnedOverview,
             .pinnedDetail("session-a"),
             .rename("session-a"),
+            .library,
+            .libraryDetail("session-a"),
+            .libraryRename("session-a"),
         ]
 
         for state in states {
             XCTAssertEqual(next(state, .collapse), .collapsed)
         }
+    }
+
+    func testLibraryNavigationKeepsItsOwnBackStack() {
+        XCTAssertEqual(next(.pinnedOverview, .showLibrary), .library)
+        XCTAssertEqual(next(.library, .select("saved-a")), .libraryDetail("saved-a"))
+        XCTAssertEqual(next(.libraryDetail("saved-a"), .beginRename), .libraryRename("saved-a"))
+        XCTAssertEqual(next(.libraryRename("saved-a"), .finishRename), .libraryDetail("saved-a"))
+        XCTAssertEqual(next(.libraryDetail("saved-a"), .back), .library)
+        XCTAssertEqual(next(.library, .back), .pinnedOverview)
     }
 
     func testStateProjectionsExposeOnlyPinnedSelection() {

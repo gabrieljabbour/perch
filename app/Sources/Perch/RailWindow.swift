@@ -165,9 +165,11 @@ struct EyesView: View {
 
 struct RailView: View {
     @ObservedObject var store: SessionStore
+    @ObservedObject var history: SessionHistoryStore
     @ObservedObject var eyes: EyeModel
     @ObservedObject var interaction: PerchInteractionCoordinator
     let onOpen: (Slot) -> Void
+    let onResume: (HistoricalSession) -> Void
 
     @State private var stretchY: CGFloat = 1.0
 
@@ -177,9 +179,11 @@ struct RailView: View {
 
     var body: some View {
         let expanded = interaction.state != .collapsed
-        let islandW = expanded ? RailWindow.expandedWidth : RailWindow.collapsedWidth
+        let islandW = libraryMode ? RailWindow.libraryWidth
+            : (expanded ? RailWindow.expandedWidth : RailWindow.collapsedWidth)
+        let records = railRecords
         let islandH = RailWindow.panelHeight(
-            slotCount: store.slots.count,
+            slotCount: records.count,
             signalCount: store.attentionQueue.count,
             expanded: expanded
         )
@@ -234,6 +238,7 @@ struct RailView: View {
         .padding(.top, RailWindow.slackTop)
         .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .topTrailing)
         .animation(RailWindow.sizeAnimation(expanding: expanded), value: expanded)
+        .animation(RailWindow.sizeAnimation(expanding: expanded), value: islandW)
         .onChange(of: store.queueClearTick) { _, _ in
             // Celebration = endings only, once, <=900ms, env kill switch.
             guard festivity else { return }
@@ -265,12 +270,14 @@ struct RailView: View {
                     syncExpansion()
                 }
             VStack(spacing: RailWindow.tileGap) {
-                ForEach(store.slots) { slot in
+                ForEach(railRecords) { record in
+                    let slot = record.slot
                     let hovered = store.hoveredSlotID == slot.id
                     TileView(
                         slot: slot,
                         now: store.now,
                         queued: queuedIDs.contains(slot.id),
+                        pinned: record.pinned,
                         onTap: {
                             interaction.select(slot.id)
                             syncExpansion()
@@ -302,49 +309,19 @@ struct RailView: View {
     private var rows: some View {
         Group {
             switch interaction.state {
-            case let .pinnedDetail(id), let .rename(id):
-                if let slot = store.slots.first(where: { $0.id == id }), slot.file != nil {
-                    UnifiedDetailView(
-                        slot: slot,
-                        now: store.now,
-                        isRenaming: interaction.state == .rename(id),
-                        actionMessage: store.focusMessage,
-                        onBack: {
-                            interaction.back()
-                            syncExpansion()
-                        },
-                        onCollapse: collapse,
-                        onBeginRename: {
-                            interaction.beginRename()
-                            syncExpansion()
-                        },
-                        onCancelRename: {
-                            interaction.cancelRename()
-                            syncExpansion()
-                        },
-                        onSaveRename: { value in
-                            guard let file = slot.file, Prefs.shared.setAlias(value, for: file) else {
-                                return false
-                            }
-                            interaction.finishRename()
-                            syncExpansion()
-                            return true
-                        },
-                        onOpen: { onOpen(slot) },
-                        onSnooze: {
-                            store.snooze(slot.id, seconds: 900)
-                            interaction.back()
-                            syncExpansion()
-                        },
-                        onDismiss: {
-                            store.dismiss(slot.id)
-                            interaction.back()
-                            syncExpansion()
-                        }
-                    )
-                } else {
-                    overview(pinned: true)
-                }
+            case let .pinnedDetail(id), let .rename(id),
+                 let .libraryDetail(id), let .libraryRename(id):
+                if let record = allRecords.first(where: { $0.id == id }) {
+                    detail(record)
+                } else { overview(pinned: true) }
+            case .library:
+                SessionLibraryView(
+                    records: allRecords,
+                    now: store.now,
+                    onSelect: { id in interaction.select(id); syncExpansion() },
+                    onBack: { interaction.back(); syncExpansion() },
+                    onCollapse: collapse
+                )
             case .pinnedOverview:
                 overview(pinned: true)
             case .collapsed, .transientOverview:
@@ -355,9 +332,9 @@ struct RailView: View {
         .padding(.leading, RailWindow.padH + 4)
         .padding(.trailing, RailWindow.railStripW + RailWindow.railGutter)
         .frame(
-            width: RailWindow.expandedWidth,
+            width: libraryMode ? RailWindow.libraryWidth : RailWindow.expandedWidth,
             height: RailWindow.panelHeight(
-                slotCount: store.slots.count,
+                slotCount: railRecords.count,
                 signalCount: store.attentionQueue.count,
                 expanded: true
             ),
@@ -366,16 +343,64 @@ struct RailView: View {
     }
 
     private func overview(pinned: Bool) -> some View {
-        UnifiedOverviewView(
-            sections: SessionOverviewPresentation.sections(for: store.slots),
+        let records = history.overviewRecords(liveSlots: store.slots, now: store.now)
+        let slots = records.map(\.slot)
+        return UnifiedOverviewView(
+            sections: SessionOverviewPresentation.sections(
+                for: slots,
+                pinnedIDs: Set(records.filter(\.pinned).map(\.id)),
+                recentlyClosedIDs: Set(records.filter { !$0.isLive }.map(\.id))
+            ),
             now: store.now,
             pinned: pinned,
+            totalRemembered: allRecords.count,
             onSelect: { slot in
                 interaction.select(slot.id)
                 syncExpansion()
             },
+            onShowAll: { interaction.showLibrary(); syncExpansion() },
             onCollapse: collapse
         )
+    }
+
+    @ViewBuilder
+    private func detail(_ record: SessionRecord) -> some View {
+        let id = record.id
+        let renaming = interaction.state == .rename(id) || interaction.state == .libraryRename(id)
+        UnifiedDetailView(
+            slot: record.slot,
+            now: store.now,
+            isRenaming: renaming,
+            historicalClosed: !record.isLive,
+            resumable: record.isResumable,
+            pinnedSession: record.pinned,
+            actionMessage: store.focusMessage,
+            onBack: { interaction.back(); syncExpansion() },
+            onCollapse: collapse,
+            onBeginRename: { interaction.beginRename(); syncExpansion() },
+            onCancelRename: { interaction.cancelRename(); syncExpansion() },
+            onSaveRename: { value in
+                guard Prefs.shared.setAlias(value, for: record.file) else { return false }
+                interaction.finishRename(); syncExpansion(); return true
+            },
+            onOpen: {
+                if record.isLive { onOpen(record.slot) } else { onResume(record.history) }
+            },
+            onTogglePin: { Prefs.shared.togglePinned(sessionID: id) },
+            onSnooze: { store.snooze(id, seconds: 900); interaction.back(); syncExpansion() },
+            onDismiss: { store.dismiss(id); interaction.back(); syncExpansion() }
+        )
+    }
+
+    private var allRecords: [SessionRecord] { history.allRecords(liveSlots: store.slots) }
+    private var railRecords: [SessionRecord] {
+        history.railRecords(liveSlots: store.slots, now: store.now)
+    }
+    private var libraryMode: Bool {
+        switch interaction.state {
+        case .library: return true
+        default: return false
+        }
     }
 
     private func collapse() {
@@ -412,6 +437,7 @@ final class RailWindow {
     /// 312 = the approved 252pt unified content column, its 16pt inset, the
     /// 36pt tile strip that stays pinned to the bezel, and an 8pt gutter.
     static let expandedWidth: CGFloat = 312
+    static let libraryWidth: CGFloat = 520
     static var railStripW: CGFloat { collapsedWidth }
     static let railGutter: CGFloat = 8
 
@@ -457,6 +483,7 @@ final class RailWindow {
 
     private let panel: NSPanel
     private weak var store: SessionStore?
+    private let history: SessionHistoryStore
     private var cancellables = Set<AnyCancellable>()
     let eyes = EyeModel()
     let interaction = PerchInteractionCoordinator()
@@ -495,8 +522,9 @@ final class RailWindow {
         }
     }
 
-    init(store: SessionStore) {
+    init(store: SessionStore, history: SessionHistoryStore) {
         self.store = store
+        self.history = history
         self.pinnedScreen = RailWindow.pickScreen()
         let islandPanel = IslandPanel(
             contentRect: NSRect(x: 0, y: 0, width: RailWindow.collapsedWidth, height: 96),
@@ -513,9 +541,11 @@ final class RailWindow {
         panel.ignoresMouseEvents = false
         let host = NSHostingView(rootView: RailView(
             store: store,
+            history: history,
             eyes: eyes,
             interaction: interaction,
-            onOpen: { [weak self] slot in self?.open(slot) }
+            onOpen: { [weak self] slot in self?.open(slot) },
+            onResume: { [weak self] session in self?.resume(session) }
         ))
         // Belt and braces with RailView's flexible frame: an empty sizingOptions
         // set means the hosting view never propagates a content size to the
@@ -590,18 +620,36 @@ final class RailWindow {
             .sink { [weak self] _ in self?.relayout() }
             .store(in: &cancellables)
 
+        history.$entries
+            .receive(on: RunLoop.main)
+            .sink { [weak self] _ in self?.relayout() }
+            .store(in: &cancellables)
+
+        Prefs.shared.objectWillChange
+            .receive(on: RunLoop.main)
+            .sink { [weak self] _ in self?.relayout() }
+            .store(in: &cancellables)
+
         interaction.$state
             .removeDuplicates()
             .receive(on: RunLoop.main)
             .sink { [weak self] state in
                 guard let self else { return }
                 self.syncExpansion()
+                self.relayout()
                 if case .rename = state {
+                    self.panel.makeKeyAndOrderFront(nil)
+                } else if case .libraryRename = state {
                     self.panel.makeKeyAndOrderFront(nil)
                 } else if self.panel.isKeyWindow {
                     self.panel.resignKey()
                 }
             }
+            .store(in: &cancellables)
+
+        store.$now
+            .throttle(for: .seconds(60), scheduler: RunLoop.main, latest: true)
+            .sink { [weak self] _ in self?.relayout() }
             .store(in: &cancellables)
 
         // Hovering a row or tile changes no geometry, so it produces no relayout —
@@ -710,8 +758,8 @@ final class RailWindow {
     private func probe(_ kind: String, extra: [String: Any] = [:]) {
         guard let path = RailWindow.probePath, let store else { return }
         let expanded = store.islandExpanded
-        let islandW = expanded ? RailWindow.expandedWidth : RailWindow.collapsedWidth
-        let islandH = Self.panelHeight(slotCount: store.slots.count,
+        let islandW = expanded ? currentExpandedWidth : RailWindow.collapsedWidth
+        let islandH = Self.panelHeight(slotCount: railRecords.count,
                                        signalCount: store.attentionQueue.count,
                                        expanded: expanded)
         let f = panel.frame
@@ -721,7 +769,7 @@ final class RailWindow {
             "t": Date().timeIntervalSince1970,
             "expanded": expanded,
             "visible": panel.isVisible,
-            "slots": store.slots.count,
+            "slots": railRecords.count,
             "signals": store.attentionQueue.count,
             "island": ["w": islandW, "h": islandH],
             "islandRect": ["x": islandRect.minX, "y": islandRect.minY,
@@ -785,9 +833,10 @@ final class RailWindow {
         guard dy >= 0 else { return nil }
         if mouse.x >= r.maxX - RailWindow.railStripW {
             // The pinned tile column: 24pt tiles on a 30pt pitch.
+            let records = railRecords
             let i = Int(dy / (RailWindow.tileH + RailWindow.tileGap))
-            guard i < store.slots.count, store.slots[i].file != nil else { return nil }
-            return store.slots[i].id
+            guard i < records.count else { return nil }
+            return records[i].id
         }
         // The signal rows: 46pt rows on a 52pt pitch, priority-ordered.
         let queue = Array(store.attentionQueue.prefix(5))
@@ -843,7 +892,7 @@ final class RailWindow {
     private func relayout() {
         guard let store else { return }
         let screen = pinnedScreen
-        let anyVisible = store.slots.contains { $0.file != nil }
+        let anyVisible = !history.entries.isEmpty || store.slots.contains { $0.file != nil }
         if !anyVisible {
             collapseAt = nil
             interaction.collapse()
@@ -866,11 +915,12 @@ final class RailWindow {
         // bezel at every instant, by construction. tools/perch-bezel measures it
         // optically; the analytic checks cannot see inside SwiftUI's layout.
         let expanded = store.islandExpanded
-        let collapsedH = Self.collapsedHeight(slotCount: store.slots.count)
+        let count = railRecords.count
+        let collapsedH = Self.collapsedHeight(slotCount: count)
         // The panel is sized for the EXPANDED state regardless of hover, so its
         // size depends only on the fleet — never on hover.
         let expandedH = Self.panelHeight(
-            slotCount: store.slots.count,
+            slotCount: count,
             signalCount: store.attentionQueue.count,
             expanded: true
         )
@@ -881,7 +931,7 @@ final class RailWindow {
         let visible = screen.visibleFrame
         let anchorTop = min(visible.midY + collapsedH / 2, visible.maxY - Self.slackTop)
 
-        let panelW = RailWindow.expandedWidth + Self.slackLeft
+        let panelW = RailWindow.libraryWidth + Self.slackLeft
         let panelH = expandedH + Self.slackTop + Self.slackBottom(islandHeight: expandedH)
         let panelTop = anchorTop + Self.slackTop
         let panelY = max(panelTop - panelH, visible.minY + 8)
@@ -893,7 +943,7 @@ final class RailWindow {
         /// asserts on: the panel now carries up to 236pt of transparent slack, and
         /// asserting on it would hide a drifting island entirely.
         func islandRect(expanded: Bool) -> NSRect {
-            let w = expanded ? RailWindow.expandedWidth : RailWindow.collapsedWidth
+            let w = expanded ? currentExpandedWidth : RailWindow.collapsedWidth
             let h = expanded ? expandedH : collapsedH
             return NSRect(x: visible.maxX - w, y: anchorTop - h, width: w, height: h)
         }
@@ -987,6 +1037,28 @@ final class RailWindow {
         if result.succeeded {
             interaction.collapse()
             syncExpansion()
+        }
+    }
+
+    private func resume(_ session: HistoricalSession) {
+        let result = ResumeEngine.resume(session)
+        store?.report(focus: result.message)
+        if result.succeeded {
+            history.markOpened(session.id)
+            interaction.collapse()
+            syncExpansion()
+        }
+    }
+
+    private var railRecords: [SessionRecord] {
+        guard let store else { return [] }
+        return history.railRecords(liveSlots: store.slots, now: store.now)
+    }
+
+    private var currentExpandedWidth: CGFloat {
+        switch interaction.state {
+        case .library: return Self.libraryWidth
+        default: return Self.expandedWidth
         }
     }
 }

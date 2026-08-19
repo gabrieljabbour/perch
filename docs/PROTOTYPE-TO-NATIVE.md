@@ -46,6 +46,9 @@ These pieces expose small interfaces that the eventual unified surface can use.
    must remain understandable without color alone.
 7. Retire the separate spotlight card only after the unified detail surface handles
    every focus, snooze, dismiss, and failure-result path. (Completed.)
+8. Add the approved session-history layer: 24-hour calm-session cleanup, exact-chat
+   pins, recently closed preview, searchable date-grouped library, and explicit
+   Claude/Codex/Amplifier resume. (Completed.)
 
 ## Hold in the prototype
 

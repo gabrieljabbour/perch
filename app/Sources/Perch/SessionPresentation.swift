@@ -4,21 +4,25 @@ import Foundation
 /// ASE's wire-level event names. This is presentation only: it must not reorder
 /// slots or decide which needs belong in SessionStore's attention queue.
 enum SessionDisplayGroup: Equatable {
+    case pinned
     case needsYou
     case problem
     case working
     case ready
     case done
     case inactive
+    case recentlyClosed
 
     var title: String {
         switch self {
+        case .pinned: return "Pinned"
         case .needsYou: return "Needs you"
         case .problem: return "Problems"
         case .working: return "Working"
         case .ready: return "Ready"
         case .done: return "Done"
         case .inactive: return "Inactive"
+        case .recentlyClosed: return "Recently closed"
         }
     }
 }

@@ -45,22 +45,27 @@ before translating them into the native app.
 
 - Hover the bezel island to inspect session summaries.
 - Click a cube to open its session card.
+- Calm, unpinned sessions leave the rail after 24 hours but remain searchable in
+  **See all sessions**. Recently closed conversations appear in the overview.
+- Pinning keeps one exact conversation at the top and draws a separate violet
+  frame around its cube.
 - The card separates project, agent, status, folder, current summary, and freshness,
   then offers **Open Session**. Missing fields use honest fallbacks instead of guesses.
 - Open Session focuses the exact Terminal/iTerm tab when a handle is available.
 - A genuine approval or question also gets Snooze and Dismiss controls.
+- Closed Claude Code, Codex, and Amplifier conversations can be resumed from the
+  history library when their local transcript still exists.
 
 ## Architecture
 
 ```text
 Claude hooks ───────────────┐
-Codex/Amplifier transcripts ├─> ~/.agents/sessions/*.json
-ase-wrap for other CLIs ────┘              │
-                                           v
-                              SessionStore -> bezel UI
-                                           │
-                                           v
-                                  terminal focus engine
+Codex/Amplifier transcripts ├─> ~/.agents/sessions/*.json -> SessionStore ─┐
+ase-wrap for other CLIs ────┘                                              ├─> bezel UI
+local CLI transcripts ─────────────────────────────> history index ────────┘
+                                                                                │
+                                                                                v
+                                                                    focus / resume engines
 ```
 
 - `spec/ASE.md` — the small event contract shared by producers and the app.
@@ -87,7 +92,8 @@ ase-wrap for other CLIs ────┘              │
 - Claude has the highest-fidelity state because its hook API exposes input events.
 - Codex and Amplifier are inferred from transcripts; terminal handles are emitted
   only when a unique TTY match is found.
-- Native app conversations cannot always be focused to one exact chat.
+- Resume opens the exact saved CLI conversation in Apple Terminal; native app
+  conversations still cannot always be focused to one exact chat.
 - The app is not signed or packaged yet; it runs as a SwiftPM executable managed
   by a user LaunchAgent.
 - There is not yet an in-app Quit menu; use `tools/perch-dev uninstall` to stop it.

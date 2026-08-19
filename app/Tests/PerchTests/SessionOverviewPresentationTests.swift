@@ -31,6 +31,17 @@ final class SessionOverviewPresentationTests: XCTestCase {
         )
     }
 
+    func testPinnedAndRecentlyClosedHaveDedicatedPlacement() {
+        let slots = [slot("ready", event: .idle), slot("pinned", event: .ended),
+                     slot("recent", event: .ended)]
+        let sections = SessionOverviewPresentation.sections(
+            for: slots, pinnedIDs: ["pinned"], recentlyClosedIDs: ["recent"]
+        )
+        XCTAssertEqual(sections.map(\.group), [.pinned, .ready, .recentlyClosed])
+        XCTAssertEqual(sections[0].rows.map(\.id), ["pinned"])
+        XCTAssertEqual(sections[2].rows.map(\.id), ["recent"])
+    }
+
     private func slot(
         _ id: String,
         event: SessionEvent,

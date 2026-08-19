@@ -22,12 +22,13 @@ final class Prefs: ObservableObject {
     }
 
     private struct Store: Codable {
-        var v: Int = 2
+        var v: Int = 3
         var icons: [String: Icon] = [:]
         var aliases: [String: String] = [:]
+        var pinnedSessionIDs: Set<String> = []
 
         private enum CodingKeys: String, CodingKey {
-            case v, icons, aliases
+            case v, icons, aliases, pinnedSessionIDs
         }
 
         init() {}
@@ -39,6 +40,7 @@ final class Prefs: ObservableObject {
             v = try c.decodeIfPresent(Int.self, forKey: .v) ?? 1
             icons = try c.decodeIfPresent([String: Icon].self, forKey: .icons) ?? [:]
             aliases = try c.decodeIfPresent([String: String].self, forKey: .aliases) ?? [:]
+            pinnedSessionIDs = try c.decodeIfPresent(Set<String>.self, forKey: .pinnedSessionIDs) ?? []
         }
     }
 
@@ -78,6 +80,13 @@ final class Prefs: ObservableObject {
             if let alias = store.aliases[key] { return alias }
         }
         return nil
+    }
+
+    /// Pins belong to an exact conversation, unlike project icons and aliases.
+    /// A resumed Claude/Codex/Amplifier chat keeps its session id, so the pin
+    /// follows that chat without pinning every future session in the same folder.
+    func isPinned(sessionID: String) -> Bool {
+        store.pinnedSessionIDs.contains(sessionID)
     }
 
     /// Returns the canonical value accepted by the store. Surrounding whitespace is
@@ -136,6 +145,20 @@ final class Prefs: ObservableObject {
         save()
     }
 
+    func setPinned(_ pinned: Bool, sessionID: String) {
+        guard !sessionID.isEmpty else { return }
+        if pinned {
+            store.pinnedSessionIDs.insert(sessionID)
+        } else {
+            store.pinnedSessionIDs.remove(sessionID)
+        }
+        save()
+    }
+
+    func togglePinned(sessionID: String) {
+        setPinned(!isPinned(sessionID: sessionID), sessionID: sessionID)
+    }
+
     // MARK: Persistence — same tmp+rename discipline as the ASE registry
 
     private func load() {
@@ -146,7 +169,7 @@ final class Prefs: ObservableObject {
         decoded.aliases = decoded.aliases.reduce(into: [:]) { valid, entry in
             if let alias = Self.validatedAlias(entry.value) { valid[entry.key] = alias }
         }
-        decoded.v = max(decoded.v, 2)
+        decoded.v = max(decoded.v, 3)
         store = decoded
     }
 

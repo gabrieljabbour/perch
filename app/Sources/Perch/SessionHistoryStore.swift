@@ -1,0 +1,489 @@
+import Foundation
+import Combine
+
+struct HistoricalSession: Identifiable, Codable, Equatable, Sendable {
+    enum Source: String, Codable, Sendable {
+        case claude, codex, amplifier
+
+        var agent: String {
+            switch self {
+            case .claude: return "claude-code"
+            case .codex: return "codex"
+            case .amplifier: return "amplifier"
+            }
+        }
+    }
+
+    var id: String
+    var source: Source
+    var project: String
+    var cwd: String
+    var summary: String
+    var lastActivity: Date
+    var lastOpened: Date? = nil
+    var transcriptPath: String
+    var transcriptModifiedAt: Date
+    var resumable: Bool
+
+    var agent: String { source.agent }
+    var lastUsed: Date { max(lastActivity, lastOpened ?? .distantPast) }
+
+    var syntheticFile: SessionFile {
+        SessionFile(
+            session: id,
+            agent: agent,
+            project: project,
+            cwd: cwd,
+            ts: ISODate.from(lastActivity),
+            event: .ended,
+            summary: summary
+        )
+    }
+}
+
+/// One display record shared by the rail, overview, and session library.
+struct SessionRecord: Identifiable {
+    let history: HistoricalSession
+    let liveSlot: Slot?
+    let pinned: Bool
+
+    var id: String { history.id }
+    var isLive: Bool { liveSlot?.isLive == true }
+    var slot: Slot { liveSlot ?? Slot(id: id, file: history.syntheticFile, endedAt: history.lastActivity) }
+    var file: SessionFile { liveSlot?.file ?? history.syntheticFile }
+    var isResumable: Bool { history.resumable }
+    var lastUsed: Date { history.lastUsed }
+}
+
+/// Persistent, tool-neutral conversation history. Live ASE records still own
+/// truth on the rail; this store remembers enough metadata to browse and resume
+/// a conversation after its terminal and registry record disappear.
+@MainActor
+final class SessionHistoryStore: ObservableObject {
+    @Published private(set) var entries: [HistoricalSession] = []
+    @Published private(set) var scanning = false
+
+    private struct Cache: Codable {
+        var v = 1
+        var sessions: [String: HistoricalSession] = [:]
+    }
+
+    private let home: URL
+    private let cacheURL: URL
+    private var cache = Cache()
+    private var cancellables = Set<AnyCancellable>()
+    private var scanTask: Task<Void, Never>?
+    private var timer: Timer?
+    private var liveIDs = Set<String>()
+
+    init(sessionStore: SessionStore) {
+        home = FileManager.default.homeDirectoryForCurrentUser
+        if let override = ProcessInfo.processInfo.environment["PERCH_HISTORY"], !override.isEmpty {
+            cacheURL = URL(fileURLWithPath: override)
+        } else {
+            let base = FileManager.default.urls(for: .applicationSupportDirectory,
+                                                in: .userDomainMask).first
+                ?? home.appendingPathComponent("Library/Application Support")
+            cacheURL = base.appendingPathComponent("Perch/history.json")
+        }
+        load()
+        sessionStore.$slots
+            .receive(on: RunLoop.main)
+            .sink { [weak self] slots in self?.mergeLive(slots) }
+            .store(in: &cancellables)
+
+        if sessionStore.demo || ProcessInfo.processInfo.environment["PERCH_SCENARIO"] != nil {
+            seedDemoHistory()
+        } else {
+            refresh()
+            timer = Timer.scheduledTimer(withTimeInterval: 60, repeats: true) { [weak self] _ in
+                Task { @MainActor [weak self] in self?.refresh() }
+            }
+        }
+    }
+
+    deinit { timer?.invalidate(); scanTask?.cancel() }
+
+    func record(id: String) -> HistoricalSession? { cache.sessions[id] }
+
+    func markOpened(_ id: String) {
+        guard var item = cache.sessions[id] else { return }
+        item.lastOpened = Date()
+        cache.sessions[id] = item
+        publishAndSave()
+    }
+
+    func allRecords(liveSlots: [Slot]) -> [SessionRecord] {
+        let live = Dictionary(uniqueKeysWithValues: liveSlots.map { ($0.id, $0) })
+        var records = entries.map { item in
+            SessionRecord(history: item, liveSlot: live[item.id],
+                          pinned: Prefs.shared.isPinned(sessionID: item.id))
+        }
+        let remembered = Set(records.map(\.id))
+        // Never hide a live rail slot merely because its emitter is new or
+        // intentionally synthetic. Unknown tools are not persisted/resumable,
+        // but the live SessionStore remains authoritative while they exist.
+        for slot in liveSlots where !remembered.contains(slot.id) {
+            guard let file = slot.file else { continue }
+            let activity = ISODate.parse(file.ts) ?? Date()
+            let item = HistoricalSession(
+                id: slot.id,
+                source: HistoricalSession.Source(agent: file.agent) ?? .codex,
+                project: file.project,
+                cwd: file.cwd,
+                summary: file.summary,
+                lastActivity: activity,
+                transcriptPath: "",
+                transcriptModifiedAt: activity,
+                resumable: false
+            )
+            records.append(SessionRecord(
+                history: item,
+                liveSlot: slot,
+                pinned: Prefs.shared.isPinned(sessionID: slot.id)
+            ))
+        }
+        return records.sorted { $0.lastUsed > $1.lastUsed }
+    }
+
+    /// Current attention plus explicit pins. Calm sessions age off the rail after
+    /// one day; working/problems/asks remain until their truthful state changes.
+    func railRecords(liveSlots: [Slot], now: Date = Date()) -> [SessionRecord] {
+        let liveOrder = Dictionary(uniqueKeysWithValues: liveSlots.enumerated().map { ($0.element.id, $0.offset) })
+        let eligible = allRecords(liveSlots: liveSlots).filter { record in
+            if record.pinned { return true }
+            guard record.isLive, let event = record.liveSlot?.file?.event else { return false }
+            if [.spawned, .working, .needsInput, .blocked, .failed].contains(event) { return true }
+            return now.timeIntervalSince(record.lastUsed) < 24 * 3600
+        }
+        return eligible.sorted { a, b in
+            if a.pinned != b.pinned { return a.pinned }
+            if a.pinned { return a.lastUsed > b.lastUsed }
+            return (liveOrder[a.id] ?? .max) < (liveOrder[b.id] ?? .max)
+        }
+    }
+
+    func overviewRecords(liveSlots: [Slot], now: Date = Date()) -> [SessionRecord] {
+        var records = railRecords(liveSlots: liveSlots, now: now)
+        let shown = Set(records.map(\.id))
+        let recentClosed = allRecords(liveSlots: liveSlots).filter {
+            !$0.isLive && !$0.pinned && !shown.contains($0.id)
+                && now.timeIntervalSince($0.lastUsed) < 24 * 3600
+        }.prefix(3)
+        records.append(contentsOf: recentClosed)
+        return records
+    }
+
+    func refresh() {
+        guard scanTask == nil else { return }
+        scanning = true
+        let root = home
+        let existing = cache.sessions
+        scanTask = Task { [weak self] in
+            let found = await Task.detached(priority: .utility) {
+                SessionHistoryScanner.scan(home: root, existing: existing)
+            }.value
+            guard let self, !Task.isCancelled else { return }
+            self.applyScan(found)
+            self.scanning = false
+            self.scanTask = nil
+        }
+    }
+
+    private func mergeLive(_ slots: [Slot]) {
+        liveIDs = Set(slots.compactMap { $0.isLive ? $0.id : nil })
+        var changed = false
+        for slot in slots {
+            guard let file = slot.file else { continue }
+            let source = HistoricalSession.Source(agent: file.agent)
+            guard let source else { continue }
+            let activity = ISODate.parse(file.ts) ?? Date()
+            var item = cache.sessions[file.session] ?? HistoricalSession(
+                id: file.session, source: source, project: file.project, cwd: file.cwd,
+                summary: file.summary, lastActivity: activity, transcriptPath: "",
+                transcriptModifiedAt: activity, resumable: true
+            )
+            item.source = source
+            item.project = file.project.isEmpty ? item.project : file.project
+            item.cwd = file.cwd.isEmpty ? item.cwd : file.cwd
+            if !file.summary.isEmpty { item.summary = file.summary }
+            item.lastActivity = max(item.lastActivity, activity)
+            cache.sessions[item.id] = item
+            changed = true
+        }
+        if changed { publishAndSave() }
+    }
+
+    private func applyScan(_ found: [HistoricalSession]) {
+        let discoveredPaths = Set(found.map(\.transcriptPath))
+        for var item in found {
+            item.lastOpened = cache.sessions[item.id]?.lastOpened
+            cache.sessions[item.id] = item
+        }
+        for (id, var item) in cache.sessions where !item.transcriptPath.isEmpty
+            && !discoveredPaths.contains(item.transcriptPath) && !liveIDs.contains(id) {
+            item.resumable = false
+            cache.sessions[id] = item
+        }
+        publishAndSave()
+    }
+
+    private func publishAndSave() { publish(save: true) }
+
+    private func publish(save: Bool) {
+        entries = cache.sessions.values.sorted { $0.lastUsed > $1.lastUsed }
+        guard save else { return }
+        do {
+            try FileManager.default.createDirectory(at: cacheURL.deletingLastPathComponent(),
+                                                    withIntermediateDirectories: true)
+            let data = try JSONEncoder().encode(cache)
+            let tmp = cacheURL.deletingLastPathComponent()
+                .appendingPathComponent(".history-\(UUID().uuidString).tmp")
+            try data.write(to: tmp)
+            if FileManager.default.fileExists(atPath: cacheURL.path) {
+                _ = try FileManager.default.replaceItemAt(cacheURL, withItemAt: tmp)
+            } else {
+                try FileManager.default.moveItem(at: tmp, to: cacheURL)
+            }
+        } catch { /* history is helpful, never launch-critical */ }
+    }
+
+    private func load() {
+        guard let data = try? Data(contentsOf: cacheURL),
+              let decoded = try? JSONDecoder().decode(Cache.self, from: data) else { return }
+        cache = decoded
+        entries = decoded.sessions.values.sorted { $0.lastUsed > $1.lastUsed }
+    }
+
+    private func seedDemoHistory() {
+        // Demo/check runs are deterministic and must never display or rewrite the
+        // user's real conversation index that may have been loaded at init.
+        cache = Cache()
+        entries = []
+        let now = Date()
+        let samples: [(String, HistoricalSession.Source, String, String, TimeInterval, Bool)] = [
+            ("history-minyan", .codex, "minyan-now", "Finished the location-aware minyan list", 2 * 3600, true),
+            ("history-shield", .claude, "screen-shield", "Verified the menu-bar protection state", 18 * 3600, true),
+            ("history-invoices", .amplifier, "invoice-tool", "Completed the PDF export", 35 * 3600, true),
+            ("history-portfolio", .claude, "portfolio", "Paused after the gallery cleanup", 5 * 86400, true),
+            ("history-research", .codex, "research", "Transcript removed by cleanup", 12 * 86400, false),
+        ]
+        for sample in samples {
+            let item = HistoricalSession(
+                id: sample.0, source: sample.1, project: sample.2,
+                cwd: "/Users/GabrielJabbour/dev/\(sample.2)", summary: sample.3,
+                lastActivity: now.addingTimeInterval(-sample.4), transcriptPath: sample.0,
+                transcriptModifiedAt: now.addingTimeInterval(-sample.4), resumable: sample.5
+            )
+            cache.sessions[item.id] = item
+        }
+        publish(save: false)
+    }
+}
+
+private extension HistoricalSession.Source {
+    init?(agent: String) {
+        switch agent.lowercased() {
+        case "claude", "claude-code": self = .claude
+        case "codex": self = .codex
+        case "amplifier": self = .amplifier
+        default: return nil
+        }
+    }
+}
+
+enum SessionHistoryScanner {
+    static func scan(home: URL, existing: [String: HistoricalSession] = [:]) -> [HistoricalSession] {
+        let previousByPath = Dictionary(uniqueKeysWithValues: existing.values
+            .filter { !$0.transcriptPath.isEmpty }.map { ($0.transcriptPath, $0) })
+        return scanClaude(home: home, previous: previousByPath)
+            + scanCodex(home: home, previous: previousByPath)
+            + scanAmplifier(home: home, previous: previousByPath)
+    }
+
+    private static func scanClaude(home: URL, previous: [String: HistoricalSession]) -> [HistoricalSession] {
+        let root = home.appendingPathComponent(".claude/projects")
+        return files(below: root) { $0.pathExtension == "jsonl" }.compactMap { url in
+            // Top-level conversations are exactly projects/<encoded-cwd>/<uuid>.jsonl.
+            let relative = url.path.replacingOccurrences(of: root.path + "/", with: "")
+            guard relative.split(separator: "/").count == 2,
+                  UUID(uuidString: url.deletingPathExtension().lastPathComponent) != nil else { return nil }
+            return cachedOrParse(url, previous: previous) { modified in
+                let records = JSONL.headAndTail(url)
+                var cwd = "", user = "", assistant = ""
+                for record in records {
+                    cwd = string(record["cwd"]) ?? cwd
+                    let type = string(record["type"])
+                    let message = record["message"] as? [String: Any]
+                    let text = contentText(message?["content"] ?? record["prompt"])
+                    if type == "user", !text.isEmpty { user = text }
+                    if type == "assistant", !text.isEmpty { assistant = text }
+                }
+                let project = projectName(cwd: cwd)
+                return HistoricalSession(
+                    id: url.deletingPathExtension().lastPathComponent, source: .claude,
+                    project: project, cwd: cwd, summary: clean(assistant.isEmpty ? user : assistant),
+                    lastActivity: modified, transcriptPath: url.path,
+                    transcriptModifiedAt: modified, resumable: true
+                )
+            }
+        }
+    }
+
+    private static func scanCodex(home: URL, previous: [String: HistoricalSession]) -> [HistoricalSession] {
+        let root = home.appendingPathComponent(".codex/sessions")
+        return files(below: root) { $0.lastPathComponent.hasPrefix("rollout-") && $0.pathExtension == "jsonl" }
+            .compactMap { url in
+                cachedOrParse(url, previous: previous) { modified in
+                    guard let meta = JSONL.first(url),
+                          string(meta["type"]) == "session_meta",
+                          let payload = meta["payload"] as? [String: Any] else { return nil }
+                    let source = payload["source"] as? [String: Any]
+                    if string(payload["thread_source"]) == "subagent" || source?["subagent"] != nil { return nil }
+                    let id = string(payload["session_id"]) ?? string(payload["id"])
+                        ?? UUIDPattern.last(in: url.lastPathComponent) ?? ""
+                    guard !id.isEmpty else { return nil }
+                    let cwd = string(payload["cwd"]) ?? ""
+                    var user = "", assistant = ""
+                    for record in JSONL.tail(url) {
+                        guard let p = record["payload"] as? [String: Any] else { continue }
+                        let type = string(p["type"])
+                        if type == "user_message" { user = string(p["message"]) ?? user }
+                        if type == "agent_message" { assistant = string(p["message"]) ?? assistant }
+                        if type == "task_complete" { assistant = string(p["last_agent_message"]) ?? assistant }
+                        if type == "item_completed", let item = p["item"] as? [String: Any] {
+                            let text = contentText(item["content"])
+                            if string(item["type"]) == "UserMessage", !text.isEmpty { user = text }
+                            if string(item["type"]) == "AgentMessage", !text.isEmpty { assistant = text }
+                        }
+                    }
+                    return HistoricalSession(
+                        id: id, source: .codex, project: projectName(cwd: cwd), cwd: cwd,
+                        summary: clean(assistant.isEmpty ? user : assistant), lastActivity: modified,
+                        transcriptPath: url.path, transcriptModifiedAt: modified, resumable: true
+                    )
+                }
+            }
+    }
+
+    private static func scanAmplifier(home: URL, previous: [String: HistoricalSession]) -> [HistoricalSession] {
+        let root = home.appendingPathComponent(".amplifier/projects")
+        return files(below: root) { $0.lastPathComponent == "metadata.json" }.compactMap { metadataURL in
+            let sessionDir = metadataURL.deletingLastPathComponent()
+            guard UUID(uuidString: sessionDir.lastPathComponent) != nil else { return nil }
+            let eventsURL = sessionDir.appendingPathComponent("events.jsonl")
+            let sourceURL = FileManager.default.fileExists(atPath: eventsURL.path) ? eventsURL : metadataURL
+            return cachedOrParse(sourceURL, previous: previous) { modified in
+                guard let data = try? Data(contentsOf: metadataURL),
+                      let metadata = try? JSONSerialization.jsonObject(with: data) as? [String: Any] else { return nil }
+                let id = string(metadata["session_id"]) ?? sessionDir.lastPathComponent
+                let cwd = string(metadata["working_dir"]) ?? ""
+                var task = "", answer = ""
+                for record in JSONL.tail(eventsURL) {
+                    let event = string(record["event"])
+                    let data = record["data"] as? [String: Any]
+                    if event == "prompt:submit" { task = string(data?["prompt"]) ?? task }
+                    if event == "content_block:end" {
+                        let block = data?["block"] as? [String: Any]
+                        answer = string(block?["text"]) ?? answer
+                    }
+                }
+                return HistoricalSession(
+                    id: id, source: .amplifier, project: projectName(cwd: cwd), cwd: cwd,
+                    summary: clean(answer.isEmpty ? task : answer), lastActivity: modified,
+                    transcriptPath: sourceURL.path, transcriptModifiedAt: modified, resumable: true
+                )
+            }
+        }
+    }
+
+    private static func cachedOrParse(
+        _ url: URL,
+        previous: [String: HistoricalSession],
+        parse: (Date) -> HistoricalSession?
+    ) -> HistoricalSession? {
+        let modified = (try? url.resourceValues(forKeys: [.contentModificationDateKey]))?.contentModificationDate ?? .distantPast
+        if var cached = previous[url.path], cached.transcriptModifiedAt == modified {
+            cached.resumable = true
+            return cached
+        }
+        return parse(modified)
+    }
+
+    private static func files(below root: URL, matching: (URL) -> Bool) -> [URL] {
+        guard let enumerator = FileManager.default.enumerator(
+            at: root, includingPropertiesForKeys: [.isRegularFileKey, .contentModificationDateKey],
+            options: [.skipsHiddenFiles]
+        ) else { return [] }
+        return enumerator.compactMap { $0 as? URL }.filter(matching)
+    }
+
+    private static func projectName(cwd: String) -> String {
+        let name = URL(fileURLWithPath: cwd).lastPathComponent
+        return name.isEmpty ? "Saved session" : name
+    }
+
+    private static func clean(_ text: String) -> String {
+        let oneLine = text.replacingOccurrences(of: "\n", with: " ")
+            .split(whereSeparator: \Character.isWhitespace).joined(separator: " ")
+        if oneLine.isEmpty { return "Saved session" }
+        return String(oneLine.prefix(180))
+    }
+
+    private static func string(_ value: Any?) -> String? { value as? String }
+
+    private static func contentText(_ value: Any?) -> String {
+        if let text = value as? String { return text }
+        guard let blocks = value as? [[String: Any]] else { return "" }
+        return blocks.compactMap { string($0["text"]) }.joined(separator: " ")
+    }
+}
+
+private enum UUIDPattern {
+    static func last(in value: String) -> String? {
+        let pattern = #"([0-9a-fA-F]{8}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{12})"#
+        guard let regex = try? NSRegularExpression(pattern: pattern),
+              let match = regex.matches(in: value, range: NSRange(value.startIndex..., in: value)).last,
+              let range = Range(match.range(at: 1), in: value) else { return nil }
+        return String(value[range])
+    }
+}
+
+private enum JSONL {
+    static func first(_ url: URL) -> [String: Any]? {
+        guard let handle = try? FileHandle(forReadingFrom: url) else { return nil }
+        defer { try? handle.close() }
+        var data = Data()
+        while data.count < 8 * 1024 * 1024 {
+            guard let chunk = try? handle.read(upToCount: 64 * 1024), !chunk.isEmpty else { break }
+            data.append(chunk)
+            if let newline = data.firstIndex(of: 10) {
+                return object(Data(data[..<newline]))
+            }
+        }
+        return object(data)
+    }
+
+    static func tail(_ url: URL, bytes: Int = 8 * 1024 * 1024) -> [[String: Any]] {
+        guard let handle = try? FileHandle(forReadingFrom: url),
+              let size = try? handle.seekToEnd() else { return [] }
+        defer { try? handle.close() }
+        let count = min(UInt64(bytes), size)
+        try? handle.seek(toOffset: size - count)
+        guard let data = try? handle.readToEnd() else { return [] }
+        var lines = data.split(separator: 10, omittingEmptySubsequences: true)
+        if count < size, !lines.isEmpty { lines.removeFirst() }
+        return lines.compactMap { object(Data($0)) }
+    }
+
+    static func headAndTail(_ url: URL) -> [[String: Any]] {
+        var records: [[String: Any]] = []
+        if let first = first(url) { records.append(first) }
+        records.append(contentsOf: tail(url))
+        return records
+    }
+
+    private static func object(_ data: Data) -> [String: Any]? {
+        try? JSONSerialization.jsonObject(with: data) as? [String: Any]
+    }
+}

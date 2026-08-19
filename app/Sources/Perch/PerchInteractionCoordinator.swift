@@ -15,10 +15,14 @@ final class PerchInteractionCoordinator: ObservableObject {
         case pinnedOverview
         case pinnedDetail(SessionID)
         case rename(SessionID)
+        case library
+        case libraryDetail(SessionID)
+        case libraryRename(SessionID)
 
         var isPinned: Bool {
             switch self {
-            case .pinnedOverview, .pinnedDetail, .rename:
+            case .pinnedOverview, .pinnedDetail, .rename,
+                 .library, .libraryDetail, .libraryRename:
                 return true
             case .collapsed, .transientOverview:
                 return false
@@ -27,9 +31,10 @@ final class PerchInteractionCoordinator: ObservableObject {
 
         var selectedSessionID: SessionID? {
             switch self {
-            case let .pinnedDetail(sessionID), let .rename(sessionID):
+            case let .pinnedDetail(sessionID), let .rename(sessionID),
+                 let .libraryDetail(sessionID), let .libraryRename(sessionID):
                 return sessionID
-            case .collapsed, .transientOverview, .pinnedOverview:
+            case .collapsed, .transientOverview, .pinnedOverview, .library:
                 return nil
             }
         }
@@ -39,6 +44,7 @@ final class PerchInteractionCoordinator: ObservableObject {
         case hoverEntered
         case hoverLeft
         case pin
+        case showLibrary
         case select(SessionID)
         case back
         case beginRename
@@ -67,6 +73,7 @@ final class PerchInteractionCoordinator: ObservableObject {
     @discardableResult func hoverEntered() -> Bool { send(.hoverEntered) }
     @discardableResult func hoverLeft() -> Bool { send(.hoverLeft) }
     @discardableResult func pin() -> Bool { send(.pin) }
+    @discardableResult func showLibrary() -> Bool { send(.showLibrary) }
     @discardableResult func select(_ sessionID: SessionID) -> Bool { send(.select(sessionID)) }
     @discardableResult func back() -> Bool { send(.back) }
     @discardableResult func beginRename() -> Bool { send(.beginRename) }
@@ -95,10 +102,17 @@ final class PerchInteractionCoordinator: ObservableObject {
             return state
         case (.rename, .hoverEntered), (.rename, .hoverLeft):
             return state
+        case (.library, .hoverEntered), (.library, .hoverLeft),
+             (.libraryDetail, .hoverEntered), (.libraryDetail, .hoverLeft),
+             (.libraryRename, .hoverEntered), (.libraryRename, .hoverLeft):
+            return state
 
         // Pinning promotes an overview; it does not toggle or close one.
         case (.collapsed, .pin), (.transientOverview, .pin), (.pinnedOverview, .pin):
             return .pinnedOverview
+
+        case (.transientOverview, .showLibrary), (.pinnedOverview, .showLibrary):
+            return .library
 
         // A cube or overview row may open detail directly. Rename intentionally
         // rejects selection changes until the edit is finished or cancelled.
@@ -108,16 +122,31 @@ final class PerchInteractionCoordinator: ObservableObject {
              let (.pinnedDetail, .select(sessionID)):
             return .pinnedDetail(sessionID)
 
+        case let (.library, .select(sessionID)),
+             let (.libraryDetail, .select(sessionID)):
+            return .libraryDetail(sessionID)
+
         case (.pinnedDetail, .back):
             return .pinnedOverview
         case let (.rename(sessionID), .back):
             return .pinnedDetail(sessionID)
+        case (.library, .back):
+            return .pinnedOverview
+        case (.libraryDetail, .back):
+            return .library
+        case let (.libraryRename(sessionID), .back):
+            return .libraryDetail(sessionID)
 
         case let (.pinnedDetail(sessionID), .beginRename):
             return .rename(sessionID)
+        case let (.libraryDetail(sessionID), .beginRename):
+            return .libraryRename(sessionID)
         case let (.rename(sessionID), .cancelRename),
              let (.rename(sessionID), .finishRename):
             return .pinnedDetail(sessionID)
+        case let (.libraryRename(sessionID), .cancelRename),
+             let (.libraryRename(sessionID), .finishRename):
+            return .libraryDetail(sessionID)
 
         // Explicit collapse is idempotent and is valid from every state.
         case (_, .collapse):
@@ -126,11 +155,15 @@ final class PerchInteractionCoordinator: ObservableObject {
         // Escape cancels an in-progress rename before it closes the surface.
         case let (.rename(sessionID), .escape):
             return .pinnedDetail(sessionID)
+        case let (.libraryRename(sessionID), .escape):
+            return .libraryDetail(sessionID)
         case (.collapsed, .escape):
             return .collapsed
         case (.transientOverview, .escape),
              (.pinnedOverview, .escape),
-             (.pinnedDetail, .escape):
+             (.pinnedDetail, .escape),
+             (.library, .escape),
+             (.libraryDetail, .escape):
             return .collapsed
 
         default:

@@ -9,7 +9,9 @@ struct UnifiedOverviewView: View {
     let sections: [SessionOverviewSection]
     let now: Date
     let pinned: Bool
+    let totalRemembered: Int
     let onSelect: (Slot) -> Void
+    let onShowAll: () -> Void
     let onCollapse: () -> Void
 
     @ObservedObject private var prefs = Prefs.shared
@@ -28,6 +30,27 @@ struct UnifiedOverviewView: View {
                 .padding(.bottom, 8)
             }
             .scrollIndicators(.never)
+
+            Button(action: onShowAll) {
+                HStack {
+                    Image(systemName: "clock.arrow.circlepath")
+                    Text("See all sessions")
+                    Spacer()
+                    Text("\(totalRemembered)")
+                        .foregroundStyle(.tertiary)
+                    Image(systemName: "chevron.right")
+                        .font(.system(size: 8, weight: .bold))
+                        .foregroundStyle(.tertiary)
+                }
+                .font(.system(size: 10, weight: .semibold))
+                .foregroundStyle(.white.opacity(0.78))
+                .padding(.horizontal, 9)
+                .frame(height: 30)
+                .background(Color.white.opacity(0.055), in: RoundedRectangle(cornerRadius: 8))
+            }
+            .buttonStyle(.plain)
+            .padding(.horizontal, 4)
+            .padding(.top, 6)
         }
         .frame(width: 252, alignment: .topLeading)
     }
