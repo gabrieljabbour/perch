@@ -7,11 +7,12 @@
 > this document and the code win.
 
 - **Last consolidated:** 2026-08-18
-- **Known-good baseline:** `051bc27` (`align overview rows and clarify completion state`)
+- **Known-good baseline before current working changes:** `3631506` (`document current project context`)
 - **Repo:** `/Users/GabrielJabbour/Library/Mobile Documents/com~apple~CloudDocs/Desktop/codeProjects/perch`
 - **Current branch at consolidation:** `feature/unified-native`
 - **Platform:** native macOS app, AppKit window + SwiftUI content, SwiftPM
-- **Supported agents:** Claude Code, Codex, and Amplifier
+- **Supported agents:** Claude Code, Claude Desktop Cowork, Codex/ChatGPT desktop,
+  and Amplifier
 
 Before starting work, run `git status --short` and `git log -5 --oneline`. The
 owner may have continued beyond the baseline above.
@@ -69,8 +70,17 @@ it makes cube identity obvious while preserving visible working status.
 - Pinning applies to the exact conversation and keeps it at the top.
 - **See all sessions** opens an attached searchable library, grouped by Pinned,
   Today, Yesterday, Previous 7 days, and Older.
+- See All is deliberately taller than the hover overview. Each date section shows
+  three recent rows first, then an explicit **See more / Show less** control; a
+  search shows all matching results.
 - Closed Claude Code, Codex, and Amplifier sessions can be resumed when their local
   transcript still exists.
+- Codex sessions created by the native ChatGPT/Codex app reopen through its exact
+  `codex://threads/<id>` route. Claude Desktop Cowork history is tracked from its
+  local JSON/audit files; Claude exposes no exact local Cowork-session route, so
+  Perch opens Claude Desktop and names the conversation the user should select.
+- Ordinary Claude cloud chats are not scraped from Electron's private LevelDB.
+  Add them only when Anthropic exposes a stable local/documented session interface.
 
 ### Friendly character
 
@@ -130,6 +140,7 @@ Local metadata sources:
 - Claude: `sessions-index.json`, custom titles, summary/first prompt, then transcript.
 - Codex: local `~/.codex/state_*.sqlite` thread name/title and preview metadata.
 - Amplifier: local session name/description, then first prompt.
+- Claude Desktop Cowork: `local-agent-mode-sessions` metadata and audit JSONL.
 
 Summaries preserve the last meaningful task and remove lifecycle noise, Markdown,
 terminal formatting, and conversational filler. They must not claim work the
@@ -144,15 +155,18 @@ Visibility rules:
 - Calm, unpinned live sessions age off the rail after 24 hours.
 - Recently closed sessions remain discoverable in the expanded surface/library.
 - The history library remembers local conversations independently of rail cleanup.
+- Transcript-derived ASE timestamps use the transcript's activity time, never the
+  time the watcher happened to restart. History scanning clamps old cached values
+  back to transcript mtime to repair records written by older watcher versions.
 
 ## 5. Architecture and data flow
 
 ```text
-Claude hooks ------------------+
-Codex/Amplifier transcripts ---+--> ~/.agents/sessions/*.json --> SessionStore ---+
+Claude hooks ----------------------------+
+Codex/Amplifier/Claude Desktop records --+--> ~/.agents/sessions/*.json --> SessionStore ---+
 ase-wrap for other CLIs -------+                                           |       |
                                                                             |       v
-local Claude/Codex/Amplifier transcripts --> SessionHistoryStore ----------+--> UI
+local Claude/Codex/Amplifier/Desktop records --> SessionHistoryStore -------+--> UI
                                                                                     |
                                                                       Focus / Resume
 ```
@@ -164,7 +178,7 @@ Key files:
 
 - `spec/ASE.md` — wire contract for live Agent Session Events.
 - `adapters/claude-code/ase-emit.sh` — high-fidelity Claude hook adapter.
-- `adapters/universal/ase-watch` — Codex/Amplifier transcript watcher.
+- `adapters/universal/ase-watch` — Codex/Amplifier/Claude Desktop Cowork watcher.
 - `shim/ase-wrap` — low-fidelity wrapper for another CLI.
 - `app/Sources/Perch/AppDelegate.swift` — composes store, history, rail, focus,
   and resume behavior.
@@ -182,8 +196,8 @@ Key files:
   — the attached native surfaces.
 - `TileView.swift`, `AgentMarkView.swift` — cube state and agent identity.
 - `Prefs.swift` — icons, manual aliases, and exact-session pins.
-- `Focus.swift` — focus an existing terminal session.
-- `Resume.swift` — reopen a saved Claude/Codex/Amplifier conversation.
+- `Focus.swift` — focus an existing terminal or exact native Codex app thread.
+- `Resume.swift` — reopen saved CLI/native conversations with honest fallbacks.
 - `prototype/` — disposable browser simulation with fake data only.
 
 ## 6. Geometry and performance invariants
@@ -196,8 +210,9 @@ The following rules came from real regressions:
 2. The right edge stays flush with the bezel. The panel is static and the island
    animates inside its reserved slack; hover must never resize the panel itself.
 3. The island is top-right anchored and currently expands left/down without clipping.
-4. `panelHeight()` depends only on stable fleet/rail count, never hover, status lens,
-   queue count, selection, or a transient row.
+4. The hover overview's `panelHeight()` depends only on stable fleet/rail count,
+   never hover, status lens, queue count, selection, or a transient row. Explicit
+   See All navigation is the sole taller-surface exception (`libraryHeight`).
 5. The hover zone is the union of collapsed geometry and the live panel frame, so
    expanding cannot move the surface out from under the cursor.
 6. Use one coordinate space per calculation (`visibleFrame`; account for Cocoa's
@@ -254,8 +269,8 @@ git diff --check
 
 At baseline the last full verification was:
 
-- 25 native Swift tests passed;
-- 16 adapter tests passed;
+- 26 native Swift tests passed;
+- 19 adapter tests passed;
 - 153 deterministic geometry checks passed;
 - the app was installed and restarted successfully.
 

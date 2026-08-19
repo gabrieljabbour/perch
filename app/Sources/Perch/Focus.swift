@@ -38,7 +38,8 @@ enum FocusResult {
 @MainActor
 enum FocusEngine {
 
-    static func focus(handle: Handle?, cwd: String, project: String) -> FocusResult {
+    static func focus(handle: Handle?, cwd: String, project: String,
+                      sessionID: String = "", agent: String = "") -> FocusResult {
         if let handle, !handle.isLocal {
             return .unavailable("\(project) is on \(handle.host ?? "another host") — not focusable")
         }
@@ -84,6 +85,19 @@ enum FocusEngine {
             return .degraded("raised the app holding \(project) — couldn't find the tab")
         }
 
+        // Native app conversations have no terminal handle. The installed
+        // ChatGPT/Codex app registers an exact thread route; Claude Desktop does
+        // not expose an exact local-session route, so its honest fallback is to
+        // raise the app rather than pretending a clipboard copy opened the chat.
+        if let url = nativeConversationURL(agent: agent, sessionID: sessionID), openURL(url.absoluteString) {
+            return .focused("opened \(project) in ChatGPT")
+        }
+        if AgentIdentity(agent) == .claude,
+           agent.lowercased().contains("desktop"),
+           activateApplication(bundleIdentifier: "com.anthropic.claudefordesktop") {
+            return .degraded("opened Claude Desktop — select \(project) from Recents")
+        }
+
         // Rung 4: the click still accomplishes something.
         if !cwd.isEmpty {
             NSPasteboard.general.clearContents()
@@ -91,6 +105,15 @@ enum FocusEngine {
             return .unavailable("no handle — copied \(cwd) to the clipboard")
         }
         return .unavailable("nothing to focus for \(project)")
+    }
+
+    static func nativeConversationURL(agent: String, sessionID: String) -> URL? {
+        guard agent.lowercased() == "codex", !sessionID.isEmpty else { return nil }
+        var components = URLComponents()
+        components.scheme = "codex"
+        components.host = "threads"
+        components.path = "/\(sessionID)"
+        return components.url
     }
 
     // MARK: - iTerm2
@@ -228,6 +251,19 @@ enum FocusEngine {
     private static func openURL(_ s: String) -> Bool {
         guard let url = URL(string: s) else { return false }
         return NSWorkspace.shared.open(url)
+    }
+
+    private static func activateApplication(bundleIdentifier: String) -> Bool {
+        if let running = NSRunningApplication.runningApplications(
+            withBundleIdentifier: bundleIdentifier
+        ).first {
+            return running.activate(options: [.activateAllWindows])
+        }
+        guard let url = NSWorkspace.shared.urlForApplication(
+            withBundleIdentifier: bundleIdentifier
+        ) else { return false }
+        NSWorkspace.shared.openApplication(at: url, configuration: .init())
+        return true
     }
 
     private static func escape(_ s: String) -> String {

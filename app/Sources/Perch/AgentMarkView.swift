@@ -1,7 +1,7 @@
 import AppKit
 import SwiftUI
 
-enum AgentIdentity {
+enum AgentIdentity: Equatable {
     case claude
     case codex
     case amplifier
@@ -9,7 +9,7 @@ enum AgentIdentity {
 
     init(_ raw: String) {
         switch raw.lowercased() {
-        case "claude", "claude-code": self = .claude
+        case "claude", "claude-code", "claude-desktop", "claude-app": self = .claude
         case "codex": self = .codex
         case "amplifier": self = .amplifier
         default: self = .other

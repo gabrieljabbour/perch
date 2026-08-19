@@ -3,7 +3,7 @@ import SQLite3
 @testable import Perch
 
 final class SessionHistoryScannerTests: XCTestCase {
-    func testFindsThreeSupportedToolsAndExcludesCodexSubagents() throws {
+    func testFindsSupportedToolsIncludingClaudeDesktopAndExcludesCodexSubagents() throws {
         let root = FileManager.default.temporaryDirectory
             .appendingPathComponent("perch-history-\(UUID().uuidString)")
         defer { try? FileManager.default.removeItem(at: root) }
@@ -19,7 +19,7 @@ final class SessionHistoryScannerTests: XCTestCase {
                   to: claudeDirectory.appendingPathComponent("\(archivedClaudeID).jsonl"))
 
         let codexID = UUID().uuidString.lowercased()
-        try write("{\"type\":\"session_meta\",\"payload\":{\"id\":\"\(codexID)\",\"cwd\":\"/tmp/codex-project\"}}\n",
+        try write("{\"type\":\"session_meta\",\"payload\":{\"id\":\"\(codexID)\",\"cwd\":\"/tmp/codex-project\",\"source\":\"vscode\",\"originator\":\"Codex Desktop\"}}\n",
                   to: root.appendingPathComponent(".codex/sessions/2026/08/rollout-\(codexID).jsonl"))
         try writeCodexIndex(root: root, id: codexID)
         let childID = UUID().uuidString.lowercased()
@@ -33,9 +33,18 @@ final class SessionHistoryScannerTests: XCTestCase {
         try write("{\"event\":\"prompt:submit\",\"data\":{\"prompt\":\"Export PDF\"}}\n",
                   to: amp.appendingPathComponent("events.jsonl"))
 
+        let desktopID = "local_\(UUID().uuidString.lowercased())"
+        let desktop = root.appendingPathComponent(
+            "Library/Application Support/Claude/local-agent-mode-sessions/account/org"
+        )
+        try write("{\"sessionId\":\"\(desktopID)\",\"title\":\"Review launch copy\",\"initialMessage\":\"Check the launch page\",\"lastActivityAt\":1787094435000,\"userSelectedFolders\":[\"/tmp/desktop-project\"]}",
+                  to: desktop.appendingPathComponent("\(desktopID).json"))
+        try write("{\"type\":\"assistant\",\"content\":\"The launch copy is ready.\"}\n",
+                  to: desktop.appendingPathComponent("\(desktopID)/audit.jsonl"))
+
         let found = SessionHistoryScanner.scan(home: root)
-        XCTAssertEqual(Set(found.map(\.source)), [.claude, .codex, .amplifier])
-        XCTAssertEqual(found.count, 4)
+        XCTAssertEqual(Set(found.map(\.source)), [.claude, .claudeDesktop, .codex, .amplifier])
+        XCTAssertEqual(found.count, 5)
         XCTAssertFalse(found.contains { $0.id == childID })
 
         let byID = Dictionary(uniqueKeysWithValues: found.map { ($0.id, $0) })
@@ -43,8 +52,33 @@ final class SessionHistoryScannerTests: XCTestCase {
         XCTAssertEqual(byID[archivedClaudeID]?.title, "Fix the archived navigation bug?")
         XCTAssertEqual(byID[codexID]?.title, "Improve session naming")
         XCTAssertEqual(byID[codexID]?.summary, "Use the tool's local thread metadata")
+        XCTAssertEqual(byID[codexID]?.nativeApp, true)
         XCTAssertEqual(byID[amplifierID]?.title, "Export invoices")
         XCTAssertEqual(byID[amplifierID]?.summary, "PDF export is ready for review")
+        XCTAssertEqual(byID[desktopID]?.title, "Review launch copy")
+        XCTAssertEqual(byID[desktopID]?.summary, "The launch copy is ready.")
+        XCTAssertEqual(byID[desktopID]?.project, "desktop-project")
+    }
+
+    func testCachedTranscriptCannotKeepInflatedWatcherRestartTime() throws {
+        let root = FileManager.default.temporaryDirectory
+            .appendingPathComponent("perch-history-clock-\(UUID().uuidString)")
+        defer { try? FileManager.default.removeItem(at: root) }
+        let id = UUID().uuidString.lowercased()
+        let url = root.appendingPathComponent(".codex/sessions/2026/08/rollout-\(id).jsonl")
+        try write("{\"type\":\"session_meta\",\"payload\":{\"id\":\"\(id)\",\"cwd\":\"/tmp/project\"}}\n",
+                  to: url)
+        let modified = try XCTUnwrap(
+            url.resourceValues(forKeys: [.contentModificationDateKey]).contentModificationDate
+        )
+        let cached = HistoricalSession(
+            id: id, source: .codex, project: "project", cwd: "/tmp/project",
+            summary: "Done", lastActivity: modified.addingTimeInterval(7_200),
+            transcriptPath: url.path, transcriptModifiedAt: modified, resumable: true
+        )
+
+        let found = SessionHistoryScanner.scan(home: root, existing: [id: cached])
+        XCTAssertEqual(found.first(where: { $0.id == id })?.lastActivity, modified)
     }
 
     func testShortTitlesNormalizeWhitespaceAndAllowMultipleWords() {

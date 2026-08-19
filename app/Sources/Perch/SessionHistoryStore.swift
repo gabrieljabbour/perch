@@ -4,11 +4,12 @@ import SQLite3
 
 struct HistoricalSession: Identifiable, Codable, Equatable, Sendable {
     enum Source: String, Codable, Sendable {
-        case claude, codex, amplifier
+        case claude, claudeDesktop, codex, amplifier
 
         var agent: String {
             switch self {
             case .claude: return "claude-code"
+            case .claudeDesktop: return "claude-desktop"
             case .codex: return "codex"
             case .amplifier: return "amplifier"
             }
@@ -26,6 +27,8 @@ struct HistoricalSession: Identifiable, Codable, Equatable, Sendable {
     var transcriptPath: String
     var transcriptModifiedAt: Date
     var resumable: Bool
+    /// nil for caches written before app-origin detection was added.
+    var nativeApp: Bool? = nil
 
     var agent: String { source.agent }
     var lastUsed: Date { max(lastActivity, lastOpened ?? .distantPast) }
@@ -287,6 +290,7 @@ private extension HistoricalSession.Source {
     init?(agent: String) {
         switch agent.lowercased() {
         case "claude", "claude-code": self = .claude
+        case "claude-desktop", "claude-app": self = .claudeDesktop
         case "codex": self = .codex
         case "amplifier": self = .amplifier
         default: return nil
@@ -306,8 +310,62 @@ enum SessionHistoryScanner {
         let claudeMetadata = claudeSessionMetadata(home: home)
         let codexMetadata = codexSessionMetadata(home: home)
         return scanClaude(home: home, previous: previousByPath, metadata: claudeMetadata)
+            + scanClaudeDesktop(home: home)
             + scanCodex(home: home, previous: previousByPath, metadata: codexMetadata)
             + scanAmplifier(home: home, previous: previousByPath)
+    }
+
+    /// Claude Desktop's Cowork/local-agent conversations are durable local
+    /// sessions. Regular cloud chats do not expose a supported local history
+    /// interface, so this deliberately scans only the app-owned local-agent
+    /// records rather than scraping Electron's internal browser database.
+    private static func scanClaudeDesktop(home: URL) -> [HistoricalSession] {
+        let root = home.appendingPathComponent(
+            "Library/Application Support/Claude/local-agent-mode-sessions"
+        )
+        return files(below: root) {
+            $0.pathExtension == "json" && $0.lastPathComponent.hasPrefix("local_")
+        }.compactMap { url in
+            let relative = url.path.replacingOccurrences(of: root.path + "/", with: "")
+            // account/org/local_<id>.json only. Nested agent artifacts are not
+            // user conversations and must not become duplicate sessions.
+            guard relative.split(separator: "/").count == 3,
+                  let data = try? Data(contentsOf: url),
+                  let object = try? JSONSerialization.jsonObject(with: data) as? [String: Any],
+                  let id = compact(string(object["sessionId"])) else { return nil }
+
+            let modified = modificationDate(url)
+            let milliseconds = (object["lastActivityAt"] as? NSNumber)?.doubleValue
+            let activity = milliseconds.map { Date(timeIntervalSince1970: $0 / 1000) }
+                ?? modified
+            let folders = object["userSelectedFolders"] as? [String]
+            let cwd = folders?.first ?? ""
+            let title = compact(string(object["title"]))
+                ?? compact(string(object["initialMessage"]))
+            let auditURL = url.deletingPathExtension()
+                .appendingPathComponent("audit.jsonl")
+            let summary = claudeDesktopSummary(auditURL)
+                ?? compact(string(object["initialMessage"]))
+                ?? title
+                ?? "Saved Claude conversation"
+            return HistoricalSession(
+                id: id, source: .claudeDesktop,
+                project: cwd.isEmpty ? "Claude Desktop" : projectName(cwd: cwd),
+                cwd: cwd, title: title, summary: clean(summary),
+                lastActivity: activity, transcriptPath: url.path,
+                transcriptModifiedAt: modified, resumable: true
+            )
+        }
+    }
+
+    private static func claudeDesktopSummary(_ url: URL) -> String? {
+        guard FileManager.default.fileExists(atPath: url.path) else { return nil }
+        for record in JSONL.tail(url).reversed() where string(record["type"]) == "assistant" {
+            if let text = compact(contentText(record["content"])) { return text }
+            if let message = record["message"] as? [String: Any],
+               let text = compact(contentText(message["content"])) { return text }
+        }
+        return nil
     }
 
     private static func scanClaude(
@@ -388,9 +446,15 @@ enum SessionHistoryScanner {
                     return HistoricalSession(
                         id: id, source: .codex, project: projectName(cwd: cwd), cwd: cwd,
                         summary: clean(assistant.isEmpty ? user : assistant), lastActivity: modified,
-                        transcriptPath: url.path, transcriptModifiedAt: modified, resumable: true
+                        transcriptPath: url.path, transcriptModifiedAt: modified, resumable: true,
+                        nativeApp: codexIsNativeApp(payload)
                     )
                 }) else { return nil }
+                // This also migrates an unchanged transcript cached before Perch
+                // learned the difference between Codex CLI and the desktop app.
+                if let meta = JSONL.first(url)?["payload"] as? [String: Any] {
+                    session.nativeApp = codexIsNativeApp(meta)
+                }
                 if let native = metadata[session.id] {
                     session.title = native.title ?? session.title
                     session.summary = native.summary ?? session.summary
@@ -478,6 +542,12 @@ enum SessionHistoryScanner {
         return nil
     }
 
+    private static func codexIsNativeApp(_ payload: [String: Any]) -> Bool {
+        let source = string(payload["source"])?.lowercased() ?? ""
+        let originator = string(payload["originator"])?.lowercased() ?? ""
+        return source == "vscode" || originator.contains("codex desktop")
+    }
+
     private static func firstAmplifierPrompt(_ url: URL) -> String? {
         for record in JSONL.prefix(url) where string(record["event"]) == "prompt:submit" {
             let data = record["data"] as? [String: Any]
@@ -550,6 +620,10 @@ enum SessionHistoryScanner {
         let modified = (try? url.resourceValues(forKeys: [.contentModificationDateKey]))?.contentModificationDate ?? .distantPast
         if var cached = previous[url.path], cached.transcriptModifiedAt == modified {
             cached.resumable = true
+            // The transcript mtime is the durable activity clock. Older watcher
+            // versions re-announced recovered transcripts with their restart time;
+            // clamping cached history here repairs those inflated ages on scan.
+            cached.lastActivity = modified
             return cached
         }
         return parse(modified)

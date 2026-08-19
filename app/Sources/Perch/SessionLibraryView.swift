@@ -11,6 +11,9 @@ struct SessionLibraryView: View {
 
     @ObservedObject private var prefs = Prefs.shared
     @State private var query = ""
+    @State private var expandedSections = Set<String>()
+
+    private let previewCount = 3
 
     var body: some View {
         VStack(spacing: 10) {
@@ -29,6 +32,8 @@ struct SessionLibraryView: View {
                                 .padding(.bottom, 3)
                         case let .record(record):
                             row(record)
+                        case let .more(section, hidden, expanded):
+                            moreButton(section: section, hidden: hidden, expanded: expanded)
                         }
                     }
                     if sections.isEmpty {
@@ -135,20 +140,55 @@ struct SessionLibraryView: View {
     private enum ListItem: Identifiable {
         case header(title: String, count: Int, first: Bool)
         case record(SessionRecord)
+        case more(section: String, hidden: Int, expanded: Bool)
 
         var id: String {
             switch self {
             case let .header(title, _, _): return "header:\(title)"
             case let .record(record): return "record:\(record.id)"
+            case let .more(section, _, _): return "more:\(section)"
             }
         }
     }
 
     private var listItems: [ListItem] {
         sections.enumerated().flatMap { index, section in
-            [.header(title: section.title, count: section.records.count, first: index == 0)]
-                + section.records.map(ListItem.record)
+            let searching = !query.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty
+            let expanded = expandedSections.contains(section.title) || searching
+            let visible = expanded ? section.records : Array(section.records.prefix(previewCount))
+            let hidden = section.records.count - visible.count
+            var items: [ListItem] = [
+                .header(title: section.title, count: section.records.count, first: index == 0)
+            ]
+            items.append(contentsOf: visible.map(ListItem.record))
+            if !searching && section.records.count > previewCount {
+                items.append(.more(section: section.title,
+                                   hidden: expanded ? section.records.count - previewCount : hidden,
+                                   expanded: expanded))
+            }
+            return items
         }
+    }
+
+    private func moreButton(section: String, hidden: Int, expanded: Bool) -> some View {
+        Button {
+            if expanded { expandedSections.remove(section) }
+            else { expandedSections.insert(section) }
+        } label: {
+            HStack(spacing: 6) {
+                Image(systemName: expanded ? "chevron.up" : "chevron.down")
+                    .font(.system(size: 8, weight: .bold))
+                Text(expanded ? "Show less" : "See \(hidden) more")
+                Spacer()
+            }
+            .font(.system(size: 10, weight: .semibold))
+            .foregroundStyle(Color.white.opacity(0.56))
+            .padding(.horizontal, 40)
+            .frame(height: 28)
+            .contentShape(Rectangle())
+        }
+        .buttonStyle(.plain)
+        .accessibilityLabel(expanded ? "Show fewer \(section) sessions" : "See more \(section) sessions")
     }
 
     private func sectionHeader(title: String, count: Int) -> some View {

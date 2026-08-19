@@ -10,6 +10,9 @@ final class ResumeEngineTests: XCTestCase {
                            "codex -C '/tmp/Perch project' resume 'chat-id'")
             XCTAssertEqual(ResumeEngine.command(for: session(.amplifier)),
                            "cd '/tmp/Perch project' && amplifier resume 'chat-id'")
+            XCTAssertNil(ResumeEngine.command(for: session(.claudeDesktop)))
+            XCTAssertEqual(FocusEngine.nativeConversationURL(agent: "codex", sessionID: "chat-id")?.absoluteString,
+                           "codex://threads/chat-id")
         }
     }
 

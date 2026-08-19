@@ -11,6 +11,7 @@ enum ResumeEngine {
         let id = shellQuote(session.id)
         switch session.source {
         case .claude: return "cd \(cwd) && claude --resume \(id)"
+        case .claudeDesktop: return nil
         case .codex: return "codex -C \(cwd) resume \(id)"
         case .amplifier: return "cd \(cwd) && amplifier resume \(id)"
         }
@@ -18,6 +19,22 @@ enum ResumeEngine {
 
     static func resume(_ session: HistoricalSession) -> FocusResult {
         guard session.resumable else { return .unavailable("the saved transcript is unavailable") }
+        if session.source == .codex, session.nativeApp == true {
+            return FocusEngine.focus(handle: nil, cwd: session.cwd, project: session.project,
+                                     sessionID: session.id, agent: "codex")
+        }
+        if session.source == .claudeDesktop {
+            if let running = NSRunningApplication.runningApplications(
+                withBundleIdentifier: "com.anthropic.claudefordesktop"
+            ).first, running.activate(options: [.activateAllWindows]) {
+                return .degraded("opened Claude Desktop — select \(session.title ?? session.project) from Recents")
+            }
+            guard let app = NSWorkspace.shared.urlForApplication(
+                withBundleIdentifier: "com.anthropic.claudefordesktop"
+            ) else { return .unavailable("Claude Desktop is not installed") }
+            NSWorkspace.shared.openApplication(at: app, configuration: .init())
+            return .degraded("opened Claude Desktop — select \(session.title ?? session.project) from Recents")
+        }
         var isDirectory: ObjCBool = false
         guard FileManager.default.fileExists(atPath: session.cwd, isDirectory: &isDirectory),
               isDirectory.boolValue else {
@@ -29,6 +46,7 @@ enum ResumeEngine {
         let executable: String
         switch session.source {
         case .claude: executable = "claude"
+        case .claudeDesktop: return .unavailable("Claude Desktop could not be opened")
         case .codex: executable = "codex"
         case .amplifier: executable = "amplifier"
         }

@@ -128,14 +128,14 @@ struct UnifiedDetailView: View {
             }
 
             VStack(spacing: 7) {
-                Button(historicalClosed ? "Resume session" : "Open session", action: onOpen)
+                Button(historicalClosed ? historicalActionTitle : "Open session", action: onOpen)
                     .buttonStyle(UnifiedPrimaryButtonStyle())
                     .disabled(historicalClosed && !resumable)
                     .opacity(historicalClosed && !resumable ? 0.42 : 1)
 
                 if historicalClosed {
                     Text(resumable
-                         ? "This opens the exact saved conversation in Terminal."
+                         ? historicalResumeHint
                          : "The local transcript is no longer available.")
                         .font(.system(size: 9))
                         .foregroundStyle(.tertiary)
@@ -152,6 +152,20 @@ struct UnifiedDetailView: View {
                 }
             }
         }
+    }
+
+    private var historicalActionTitle: String {
+        file?.agent == "claude-desktop" ? "Open Claude Desktop" : "Resume session"
+    }
+
+    private var historicalResumeHint: String {
+        if file?.agent == "claude-desktop" {
+            return "Claude does not expose an exact local link; Perch opens the app and names the conversation."
+        }
+        if file?.agent == "codex" {
+            return "This reopens the exact saved conversation."
+        }
+        return "This opens the exact saved conversation in Terminal."
     }
 
     private var renameView: some View {

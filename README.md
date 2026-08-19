@@ -59,12 +59,19 @@ before translating them into the native app.
 - A genuine approval or question also gets Snooze and Dismiss controls.
 - Closed Claude Code, Codex, and Amplifier conversations can be resumed from the
   history library when their local transcript still exists.
+- Claude Desktop Cowork sessions are indexed from their local metadata/audit log.
+  Native Codex/ChatGPT desktop conversations reopen at their exact app thread;
+  Claude Desktop is raised with the saved conversation name because it exposes no
+  exact local conversation link.
+- **See all sessions** uses a taller attached browser and previews three sessions
+  per date group before offering **See more**, so old weeks do not require one
+  enormous scroll.
 
 ## Architecture
 
 ```text
 Claude hooks ───────────────┐
-Codex/Amplifier transcripts ├─> ~/.agents/sessions/*.json -> SessionStore ─┐
+Codex/Amplifier/Desktop data ├─> ~/.agents/sessions/*.json -> SessionStore ─┐
 ase-wrap for other CLIs ────┘                                              ├─> bezel UI
 local CLI transcripts ─────────────────────────────> history index ────────┘
                                                                                 │
@@ -74,7 +81,7 @@ local CLI transcripts ───────────────────�
 
 - `spec/ASE.md` — the small event contract shared by producers and the app.
 - `adapters/claude-code/` — high-fidelity Claude lifecycle and input hooks.
-- `adapters/universal/ase-watch` — Codex/Amplifier transcript watcher plus
+- `adapters/universal/ase-watch` — Codex/Amplifier/Claude Desktop watcher plus
   conservative process-to-TTY matching.
 - `app/Sources/Perch/` — AppKit/SwiftUI application.
 - `tools/perch-check` and `tools/perch-bezel` — analytic and optical UI checks.
@@ -97,8 +104,10 @@ local CLI transcripts ───────────────────�
 - Claude has the highest-fidelity state because its hook API exposes input events.
 - Codex and Amplifier are inferred from transcripts; terminal handles are emitted
   only when a unique TTY match is found.
-- Resume opens the exact saved CLI conversation in Apple Terminal; native app
-  conversations still cannot always be focused to one exact chat.
+- Saved native Codex threads open exactly. Claude Desktop Cowork sessions can be
+  found and the app opened, but Claude exposes no exact local per-session route.
+- Ordinary Claude cloud chats are not indexed; only its local Cowork/agent sessions
+  currently have stable on-disk session records.
 - The app is not signed or packaged yet; it runs as a SwiftPM executable managed
   by a user LaunchAgent.
 - There is not yet an in-app Quit menu; use `tools/perch-dev uninstall` to stop it.

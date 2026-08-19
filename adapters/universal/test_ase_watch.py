@@ -4,6 +4,7 @@ import json
 import os
 import tempfile
 import unittest
+from datetime import datetime, timezone
 
 
 WATCHER_PATH = os.path.join(os.path.dirname(__file__), "ase-watch")
@@ -35,6 +36,29 @@ class SummaryExtractionTests(unittest.TestCase):
         self.assertTrue(watcher.working_heartbeat_due(observation, previous, at=30))
         previous["mtime"] = 120
         self.assertFalse(watcher.working_heartbeat_due(observation, previous, at=30))
+
+    def test_source_activity_timestamp_does_not_become_watcher_restart_time(self):
+        source_time = 1_787_087_235
+        self.assertEqual(
+            watcher.iso_from_epoch(source_time),
+            datetime.fromtimestamp(source_time, timezone.utc)
+                .isoformat(timespec="seconds").replace("+00:00", "Z"),
+        )
+
+    def test_detects_registry_timestamp_written_later_than_source_activity(self):
+        original = watcher.SESSIONS_DIR
+        directory = tempfile.mkdtemp()
+        watcher.SESSIONS_DIR = directory
+        try:
+            observation = watcher.Obs(
+                "session", "codex", "done", "Finished", mtime=1_000
+            )
+            with open(os.path.join(directory, "session.json"), "w") as handle:
+                json.dump({"ts": watcher.iso_from_epoch(2_000)}, handle)
+            emitter = watcher.Emitter(dry_run=True)
+            self.assertTrue(emitter.timestamp_needs_correction(observation))
+        finally:
+            watcher.SESSIONS_DIR = original
 
     def test_amplifier_keeps_task_when_generic_tool_and_idle_events_follow(self):
         path = self.write_jsonl([
@@ -225,6 +249,31 @@ class SummaryExtractionTests(unittest.TestCase):
         ])
 
         self.assertIsNone(watcher.Codex().observe(path))
+
+    def test_claude_desktop_cowork_session_uses_explicit_activity_time(self):
+        directory = tempfile.mkdtemp()
+        path = os.path.join(directory, "local_session.json")
+        audit = os.path.join(directory, "local_session", "audit.jsonl")
+        os.makedirs(os.path.dirname(audit))
+        with open(path, "w") as handle:
+            json.dump({
+                "sessionId": "local_session",
+                "title": "Review launch copy",
+                "lastActivityAt": 1_787_087_235_000,
+                "userSelectedFolders": ["/tmp/perch"],
+            }, handle)
+        with open(audit, "w") as handle:
+            handle.write(json.dumps({
+                "type": "assistant",
+                "message": {"content": [{"type": "text", "text": "Copy is ready."}]},
+            }) + "\n")
+            handle.write(json.dumps({"type": "result"}) + "\n")
+
+        observation = watcher.ClaudeDesktop().observe(path)
+        self.assertEqual(observation.event, "done")
+        self.assertEqual(observation.summary, "Copy is ready.")
+        self.assertEqual(observation.mtime, 1_787_087_235)
+        self.assertEqual(observation.agent, "claude-desktop")
 
 
 if __name__ == "__main__":

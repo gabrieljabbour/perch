@@ -11,6 +11,7 @@ Supported today:
   amplifier    ~/.amplifier/projects/*/sessions/<uuid>/events.jsonl
   codex        ~/.codex/sessions/**/rollout-*.jsonl
   claude-code  ~/.claude/projects/*/*.jsonl        (opt-in: --include claude-code)
+  claude-desktop  Claude Desktop Cowork/local-agent sessions
 
 Claude Code is OFF by default because its hooks adapter is strictly better —
 hooks fire on the Notification event, which is the only reliable source of
@@ -81,6 +82,13 @@ VALID_EVENTS = {"spawned", "working", "idle", "needs_input",
 
 def now_iso():
     return datetime.now(timezone.utc).isoformat(timespec="seconds").replace("+00:00", "Z")
+
+
+def iso_from_epoch(value):
+    """ASE timestamp for source activity, not for the watcher's observation time."""
+    if not value:
+        return now_iso()
+    return datetime.fromtimestamp(value, timezone.utc).isoformat(timespec="seconds").replace("+00:00", "Z")
 
 
 def oneline(text, limit=80):
@@ -730,8 +738,70 @@ class ClaudeCode(Harness):
                    cwd=cwd, priority="low")
 
 
-HARNESSES = [Amplifier, Codex, ClaudeCode]
-DEFAULT_ENABLED = {"amplifier", "codex"}      # claude-code: hooks own it
+class ClaudeDesktop(Harness):
+    """Claude Desktop Cowork sessions backed by its public-on-disk audit JSON.
+
+    This intentionally does not scrape ordinary cloud chats from Electron's
+    LevelDB. Cowork/local-agent sessions have stable ids, explicit activity
+    times, and append-only audit logs, so they can be tracked truthfully.
+    """
+
+    name = "claude-desktop"
+    agent = "claude-desktop"
+
+    def discover(self):
+        root = os.path.expanduser(
+            "~/Library/Application Support/Claude/local-agent-mode-sessions"
+        )
+        return glob.glob(os.path.join(root, "*", "*", "local_*.json"))
+
+    @staticmethod
+    def _text(value):
+        if isinstance(value, str):
+            return oneline(value)
+        if not isinstance(value, list):
+            return ""
+        return oneline(" ".join(
+            str(block.get("text") or "") for block in value
+            if isinstance(block, dict) and block.get("type") == "text"
+        ))
+
+    def observe(self, path):
+        try:
+            with open(path, errors="replace") as f:
+                meta = json.load(f)
+        except Exception:
+            return None
+        session = str(meta.get("sessionId") or "")
+        if not session:
+            return None
+        folders = meta.get("userSelectedFolders") or []
+        cwd = str(folders[0]) if folders and isinstance(folders[0], str) else ""
+        title = oneline(meta.get("title") or meta.get("initialMessage"))
+        state = "ended" if meta.get("isArchived") else "done"
+        answer = ""
+        audit = os.path.join(os.path.splitext(path)[0], "audit.jsonl")
+        for rec in jsonl(read_tail(audit)):
+            kind = rec.get("type")
+            message = rec.get("message") if isinstance(rec.get("message"), dict) else {}
+            if kind == "user":
+                state = "working"
+            elif kind == "assistant":
+                state = "done"
+                answer = self._text(message.get("content") or rec.get("content")) or answer
+            elif kind == "result":
+                state = "done"
+        milliseconds = meta.get("lastActivityAt")
+        activity = (float(milliseconds) / 1000
+                    if isinstance(milliseconds, (int, float)) else 0)
+        summary = answer or title or "Claude Desktop conversation"
+        return Obs(session=session, agent=self.agent, event=state,
+                   summary=summary, project=os.path.basename(cwd.rstrip("/")) or "Claude Desktop",
+                   cwd=cwd, priority="low", mtime=activity)
+
+
+HARNESSES = [Amplifier, Codex, ClaudeDesktop, ClaudeCode]
+DEFAULT_ENABLED = {"amplifier", "codex", "claude-desktop"}  # claude-code hooks own it
 
 
 # ---------------------------------------------------------------- emission
@@ -793,7 +863,11 @@ class Emitter:
             "parent": obs.parent,
             "project": obs.project or obs.agent,
             "cwd": obs.cwd,
-            "ts": now_iso(),
+            # Re-discovering an old transcript after a watcher restart must not
+            # make the conversation look newly active. The source file's mtime is
+            # the durable activity clock; synthetic retirements have no mtime and
+            # intentionally use the current time.
+            "ts": iso_from_epoch(obs.mtime),
             "event": obs.event,
             "summary": oneline(obs.summary),
             "artifact": None,
@@ -832,6 +906,19 @@ class Emitter:
         except Exception:
             pass
         return True
+
+    def timestamp_needs_correction(self, obs, tolerance=60):
+        """Whether an older watcher wrote observation time instead of source time."""
+        if not obs.mtime:
+            return False
+        path = os.path.join(SESSIONS_DIR, "%s.json" % obs.session)
+        try:
+            with open(path, errors="replace") as f:
+                value = json.load(f).get("ts", "")
+            stored = datetime.fromisoformat(value.replace("Z", "+00:00")).timestamp()
+            return stored > obs.mtime + tolerance
+        except Exception:
+            return False
 
 
 # ---------------------------------------------------------------- main loop
@@ -873,7 +960,9 @@ def cycle(harnesses, emitter, window, cap, verbose=False):
                 # The transcript says the previous turn/session ended, but the exact
                 # CLI process is open now (common after `amplifier session resume`).
                 obs.event, obs.summary = "idle", "session open, awaiting input"
-            obs.mtime = mtime
+            # A harness may have a stronger semantic timestamp than the metadata
+            # file's mtime (Claude Desktop exposes lastActivityAt explicitly).
+            obs.mtime = obs.mtime or mtime
             live.append(obs)
 
     # Busiest first, then cap: a rail with 40 tiles is not a rail. What got
@@ -902,7 +991,8 @@ def cycle(harnesses, emitter, window, cap, verbose=False):
         # calm 15s cadence so the UI does not falsely dim long-running work; an
         # unchanged transcript still becomes visibly stale as before.
         heartbeat = working_heartbeat_due(obs, prev)
-        if prev and prev.get("fp") == fp and not heartbeat:
+        correction = emitter.timestamp_needs_correction(obs)
+        if prev and prev.get("fp") == fp and not heartbeat and not correction:
             continue                          # nothing changed; stay quiet
         if not prev:
             if obs.event == "ended":
@@ -916,7 +1006,8 @@ def cycle(harnesses, emitter, window, cap, verbose=False):
             # First sighting: spawned first so the tile animates in, then the
             # real state (unless the real state already IS spawned).
             spawn = Obs(session=obs.session, agent=obs.agent, event="spawned",
-                        summary="session started", project=obs.project, cwd=obs.cwd)
+                        summary="session started", project=obs.project, cwd=obs.cwd,
+                        mtime=obs.mtime)
             if obs.event != "spawned":
                 emitter.emit(spawn)
         if emitter.emit(obs):

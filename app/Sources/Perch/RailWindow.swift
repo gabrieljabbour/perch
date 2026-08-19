@@ -186,7 +186,7 @@ struct RailView: View {
         let islandW = libraryMode ? RailWindow.libraryWidth
             : (expanded ? RailWindow.expandedWidth : RailWindow.collapsedWidth)
         let records = railRecords
-        let islandH = RailWindow.panelHeight(
+        let islandH = libraryMode ? RailWindow.libraryHeight : RailWindow.panelHeight(
             slotCount: records.count,
             signalCount: store.attentionQueue.count,
             expanded: expanded
@@ -338,7 +338,7 @@ struct RailView: View {
         .padding(.trailing, RailWindow.railStripW + RailWindow.railGutter)
         .frame(
             width: libraryMode ? RailWindow.libraryWidth : RailWindow.expandedWidth,
-            height: RailWindow.panelHeight(
+            height: libraryMode ? RailWindow.libraryHeight : RailWindow.panelHeight(
                 slotCount: railRecords.count,
                 signalCount: store.attentionQueue.count,
                 expanded: true
@@ -468,6 +468,9 @@ final class RailWindow {
     /// 36pt tile strip that stays pinned to the bezel, and an 8pt gutter.
     static let expandedWidth: CGFloat = 312
     static let libraryWidth: CGFloat = 520
+    /// See All is explicit navigation rather than a hover expansion, so it can
+    /// use more vertical space without making the quiet rail feel intrusive.
+    static let libraryHeight: CGFloat = 640
     static var railStripW: CGFloat { collapsedWidth }
     static let railGutter: CGFloat = 8
 
@@ -789,9 +792,10 @@ final class RailWindow {
         guard let path = RailWindow.probePath, let store else { return }
         let expanded = store.islandExpanded
         let islandW = expanded ? currentExpandedWidth : RailWindow.collapsedWidth
-        let islandH = Self.panelHeight(slotCount: railRecords.count,
-                                       signalCount: store.attentionQueue.count,
-                                       expanded: expanded)
+        let islandH = expanded ? currentExpandedHeight
+            : Self.panelHeight(slotCount: railRecords.count,
+                               signalCount: store.attentionQueue.count,
+                               expanded: false)
         let f = panel.frame
         let vis = pinnedScreen.visibleFrame
         var record: [String: Any] = [
@@ -950,11 +954,7 @@ final class RailWindow {
         let collapsedH = Self.collapsedHeight(slotCount: count)
         // The panel is sized for the EXPANDED state regardless of hover, so its
         // size depends only on the fleet — never on hover.
-        let expandedH = Self.panelHeight(
-            slotCount: count,
-            signalCount: store.attentionQueue.count,
-            expanded: true
-        )
+        let expandedH = currentExpandedHeight
         // One geometry funnel: `visible` for BOTH axes (a right-edge Dock moves
         // visibleFrame.maxX, and mixing it with frame.maxX put the island under
         // the Dock). The island's top-right corner is the fixed point of the whole
@@ -1062,7 +1062,8 @@ final class RailWindow {
     private func open(_ slot: Slot) {
         guard let file = slot.file else { return }
         let project = SessionPresentation.projectName(project: file.project, cwd: file.cwd)
-        let result = FocusEngine.focus(handle: file.handle, cwd: file.cwd, project: project)
+        let result = FocusEngine.focus(handle: file.handle, cwd: file.cwd, project: project,
+                                       sessionID: file.session, agent: file.agent)
         store?.report(focus: FocusEngine.lastPermissionError ?? result.message)
         FocusEngine.lastPermissionError = nil
         if result.succeeded {
@@ -1091,6 +1092,13 @@ final class RailWindow {
         case .library: return Self.libraryWidth
         default: return Self.expandedWidth
         }
+    }
+
+    private var currentExpandedHeight: CGFloat {
+        if case .library = interaction.state { return Self.libraryHeight }
+        return Self.panelHeight(slotCount: railRecords.count,
+                                signalCount: store?.attentionQueue.count ?? 0,
+                                expanded: true)
     }
 }
 

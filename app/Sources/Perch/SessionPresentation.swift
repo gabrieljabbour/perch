@@ -107,6 +107,7 @@ enum SessionPresentation {
     static func agentName(_ raw: String) -> String {
         switch raw.lowercased() {
         case "claude", "claude-code": return "Claude Code"
+        case "claude-desktop", "claude-app": return "Claude Desktop"
         case "codex": return "Codex"
         case "amplifier": return "Amplifier"
         case "ase-wrap": return "Wrapped agent"
