@@ -29,6 +29,8 @@ let cursorNear = false;
 let placement = "right";
 let urgencyMode = "quiet";
 let travelStyle = "glide";
+let overviewStyle = "aligned";
+let statusLens = "all";
 let movePickerOpen = false;
 let isRelocating = false;
 let travelAnimation = null;
@@ -45,6 +47,7 @@ const toast = document.querySelector("#toast");
 const resetButton = document.querySelector("#resetPrototype");
 const urgencyButton = document.querySelector("#urgencyMode");
 const travelButton = document.querySelector("#travelMode");
+const overviewButton = document.querySelector("#overviewMode");
 const moveButton = document.querySelector("#movePerch");
 const dockPicker = document.querySelector("#dockPicker");
 const urgentPointer = document.querySelector("#urgentPointer");
@@ -55,6 +58,7 @@ function titleCase(value) {
 }
 
 function updatePrototypeControls() {
+  overviewButton.textContent = `Overview: ${overviewStyle === "aligned" ? "Aligned" : "Grouped"}`;
   urgencyButton.textContent = `Urgency: ${titleCase(urgencyMode)}`;
   travelButton.textContent = `Travel: ${travelStyle === "playful" ? "Scuttle" : "Glide"}`;
   moveButton.setAttribute("aria-pressed", String(movePickerOpen));
@@ -224,9 +228,26 @@ function railSessions() {
   return sessions.filter((session) => session.pinned || (!session.closed && session.lastUsedMinutes < 1_440));
 }
 
+function lensFor(session) {
+  if (session.needsAction) return "needs";
+  if (session.state === "problem") return "problems";
+  if (session.state === "working") return "working";
+  return "other";
+}
+
+function matchesStatusLens(session) {
+  return statusLens === "all" || lensFor(session) === statusLens;
+}
+
+function linkSession(id, linked) {
+  document.querySelectorAll(`[data-session-id="${CSS.escape(id)}"]`).forEach((element) => {
+    element.classList.toggle("linked", linked);
+  });
+}
+
 function renderRail() {
   cubeList.innerHTML = railSessions().map((session) => `
-    <button class="cube ${session.state}${session.pinned ? " pinned" : ""}" type="button" data-session-id="${escapeHTML(session.id)}"
+    <button class="cube ${session.state}${session.pinned ? " pinned" : ""}${mode === "overview" && overviewStyle === "aligned" && !matchesStatusLens(session) ? " lens-dim" : ""}" type="button" data-session-id="${escapeHTML(session.id)}"
       aria-label="${escapeHTML(session.name)} — ${escapeHTML(session.status)}"
       aria-current="${selectedID === session.id ? "true" : "false"}"
       title="${escapeHTML(session.agent)} · ${escapeHTML(session.name)} · ${escapeHTML(session.status)}">
@@ -238,6 +259,10 @@ function renderRail() {
       event.stopPropagation();
       showDetail(button.dataset.sessionId);
     });
+    button.addEventListener("pointerenter", () => linkSession(button.dataset.sessionId, true));
+    button.addEventListener("pointerleave", () => linkSession(button.dataset.sessionId, false));
+    button.addEventListener("focus", () => linkSession(button.dataset.sessionId, true));
+    button.addEventListener("blur", () => linkSession(button.dataset.sessionId, false));
   });
   requestAnimationFrame(updateUrgencyCue);
 }
@@ -266,7 +291,61 @@ function wireSessionRows(origin) {
   });
 }
 
-function renderOverview() {
+function alignedRow(session) {
+  return `
+    <button class="aligned-session-row ${session.state}${session.pinned ? " pinned" : ""}${matchesStatusLens(session) ? "" : " lens-dim"}" type="button" data-session-id="${escapeHTML(session.id)}">
+      <span class="aligned-row-main">
+        <span class="aligned-titleline"><strong>${escapeHTML(session.name)}</strong><span>${escapeHTML(session.agent)}</span>${session.pinned ? '<i>◆</i>' : ""}</span>
+        <span class="aligned-summary">${escapeHTML(session.summary)}</span>
+      </span>
+      <span class="aligned-row-tail"><strong class="aligned-status ${session.state}">${escapeHTML(session.status)}</strong><span>${escapeHTML(session.age)}</span></span>
+    </button>
+  `;
+}
+
+function renderAlignedOverview() {
+  const visible = railSessions();
+  const workingCount = visible.filter((session) => session.state === "working").length;
+  const needsCount = visible.filter((session) => session.needsAction).length;
+  const problemCount = visible.filter((session) => session.state === "problem").length;
+  const recentlyClosed = sessions
+    .filter((session) => session.closed && !session.pinned && session.lastUsedMinutes < 1_440)
+    .sort(byMostRecent)
+    .slice(0, 2);
+  const lensButton = (lens, label, count) => `<button class="lens-button ${lens}" type="button" data-lens="${lens}" aria-pressed="${statusLens === lens}"><i></i>${count} ${label}</button>`;
+  surface.innerHTML = `
+    <div class="aligned-overview">
+      <div class="aligned-header">
+        <button class="aligned-all" type="button" data-lens="all" aria-pressed="${statusLens === "all"}">Sessions</button>
+        ${lensButton("working", "working", workingCount)}
+        ${lensButton("needs", "need you", needsCount)}
+        ${lensButton("problems", "problem", problemCount)}
+        <span class="spacer"></span>
+        ${pinned ? '<button class="aligned-close" type="button" data-action="collapse" aria-label="Collapse Perch">×</button>' : ""}
+      </div>
+      <div class="aligned-roster">${visible.map(alignedRow).join("")}</div>
+      ${recentlyClosed.length ? `<button class="aligned-history" type="button" data-action="library"><span>Recently closed</span><strong>${recentlyClosed.map((session) => escapeHTML(session.name)).join(" · ")}</strong><i>›</i></button>` : ""}
+      <button class="see-all aligned-see-all" type="button" data-action="library"><span><strong>See all sessions</strong><small>${sessions.length} remembered across Claude, Codex, and Amplifier</small></span><span aria-hidden="true">›</span></button>
+    </div>
+  `;
+  wireSessionRows("overview");
+  surface.querySelectorAll(".aligned-session-row").forEach((button) => {
+    button.addEventListener("pointerenter", () => linkSession(button.dataset.sessionId, true));
+    button.addEventListener("pointerleave", () => linkSession(button.dataset.sessionId, false));
+    button.addEventListener("focus", () => linkSession(button.dataset.sessionId, true));
+    button.addEventListener("blur", () => linkSession(button.dataset.sessionId, false));
+  });
+  surface.querySelectorAll("[data-lens]").forEach((button) => {
+    button.addEventListener("click", () => {
+      statusLens = button.dataset.lens;
+      render();
+    });
+  });
+  surface.querySelector('[data-action="collapse"]')?.addEventListener("click", collapse);
+  surface.querySelectorAll('[data-action="library"]').forEach((button) => button.addEventListener("click", showLibrary));
+}
+
+function renderGroupedOverview() {
   const visible = railSessions();
   const pinnedSessions = visible.filter((session) => session.pinned).sort(byMostRecent);
   const ordinary = visible.filter((session) => !session.pinned && !session.closed);
@@ -291,6 +370,11 @@ function renderOverview() {
   wireSessionRows("overview");
   surface.querySelector('[data-action="collapse"]')?.addEventListener("click", collapse);
   surface.querySelector('[data-action="library"]').addEventListener("click", showLibrary);
+}
+
+function renderOverview() {
+  if (overviewStyle === "aligned" && ["right", "left"].includes(placement)) renderAlignedOverview();
+  else renderGroupedOverview();
 }
 
 function renderLibrary() {
@@ -524,6 +608,13 @@ travelButton.addEventListener("click", () => {
   updatePrototypeControls();
   showToast(travelStyle === "playful" ? "Playful travel enabled" : "Clean glide enabled");
 });
+overviewButton.addEventListener("click", () => {
+  overviewStyle = overviewStyle === "aligned" ? "grouped" : "aligned";
+  statusLens = "all";
+  updatePrototypeControls();
+  if (mode === "overview") render();
+  else showOverview({ pin: true });
+});
 moveButton.addEventListener("click", () => {
   movePickerOpen = !movePickerOpen;
   updatePrototypeControls();
@@ -541,6 +632,8 @@ resetButton.addEventListener("click", () => {
   placement = "right";
   urgencyMode = "quiet";
   travelStyle = "glide";
+  overviewStyle = "aligned";
+  statusLens = "all";
   movePickerOpen = false;
   collapse();
   updatePrototypeControls();
