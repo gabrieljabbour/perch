@@ -1,153 +1,372 @@
-# Perch — Historical Product and Architecture Handoff
+# Perch — project context and AI handoff
 
-> For current setup, commands, repository layout, and limitations, start with
-> `README.md`. This document preserves the original product rationale and may
-> describe an earlier implementation state.
+> **Canonical continuation document.** Read this before changing Perch. It records
+> the current product, implementation, decisions, invariants, local setup, and
+> roadmap. `README.md` is the short operational guide. Older design documents are
+> useful rationale, but when they disagree with this document or the current code,
+> this document and the code win.
 
-> **Read this first if you're an AI continuing this project.** Everything you need: what it is, why, every decision made, what's built, what to build next, and the traps.
+- **Last consolidated:** 2026-08-18
+- **Known-good baseline:** `051bc27` (`align overview rows and clarify completion state`)
+- **Repo:** `/Users/GabrielJabbour/Library/Mobile Documents/com~apple~CloudDocs/Desktop/codeProjects/perch`
+- **Current branch at consolidation:** `feature/unified-native`
+- **Platform:** native macOS app, AppKit window + SwiftUI content, SwiftPM
+- **Supported agents:** Claude Code, Codex, and Amplifier
 
-- **Repo root:** movable; currently stored under `Desktop/codeProjects/perch` in iCloud Drive.
-- **Platform:** macOS (darwin arm64, macOS 26). Build machine has Swift 6.3.3 (`swift build` works; no Xcode project needed — SwiftPM executable).
-- **Git:** active implementation history; see `git log --oneline` for current state.
-- **Owner's GitHub-era identity:** Gabriel Jabbour. First beta users: Gabriel + his dad (runs dozens of parallel agents) + dad's colleagues.
+Before starting work, run `git status --short` and `git log -5 --oneline`. The
+owner may have continued beyond the baseline above.
 
----
+## 1. Product in one paragraph
 
-## 1. What Perch is (in one paragraph)
+Perch is a calm, bezel-integrated macOS session manager for people running many AI
+coding sessions. One stable cube represents one conversation. At a glance the user
+can tell which conversation is working, waiting for them, blocked, recently done,
+or inactive; hover expands an aligned session overview; clicking opens detail in
+the same surface; **Open Session** returns to the exact terminal; and **See all**
+opens searchable recent and closed conversations that can be resumed. The long-term
+vision is an AI-agent manager, but the current product is deliberately an organizer:
+it observes, explains, and navigates without answering agents or making decisions.
 
-People running many AI coding agents (Claude Code, Kimi, etc.) end up with 12+ terminal windows across 5+ projects and lose track of which agent is working, which finished, and which is quietly waiting for a decision. Manual re-checking costs a full context switch each time (~15–20 min of refocus). Perch is a **calm, ambient supervision layer for macOS**: a thin rail docked to the edge of the screen with one fixed-position tile per agent session, triage cards that appear only when an agent genuinely needs a human decision, and one-click jump back into the right terminal. **It is strictly an organizer: it never auto-decides, never auto-answers, never filters agent output. The human is the only brain in the loop.**
+The owner uses Claude Code, Codex, and Amplifier concurrently and wants Perch to
+feel like a friendly part of the screen bezel, not another floating application.
+The measure of success is that it stays visible and useful without becoming noisy.
 
-## 2. Origin & user constraints (requirements, not suggestions)
+## 2. Current interaction model
 
-- Goal: reduce the human-supervision bottleneck as agent-count grows. Success = fewer context switches, not more screen furniture.
-- **Scope lock (user's words, paraphrased):** "I don't want an auto-progressor, no AI deciding what matters. I want an organizer: see what needs attention, why, in a clean UI, while doing other work." Do NOT build agent-response filtering or auto-continue. Ever. (Optional far-future v5 idea user floated and shelved: agents auto-escalating only what needs human intent.)
-- Feedback metric: **continued usage only.** Users won't give written feedback. If they keep using it past week 3, it's good; if it gets uninstalled, it failed.
-- Resources: effectively unlimited build capacity (local AI). Constraint is user trust and attention, not engineering cost. Because building is cheap, the full prototype IS the validation experiment (user's explicit call).
-- Users may run agents from many harnesses (Claude Code primarily). Design must not presume a single vendor.
+### Collapsed
 
-## 3. Research findings that govern the design (already done — do not redo)
+- Perch is welded to the right screen edge.
+- Each visible conversation has a 24 pt cube on a 30 pt pitch.
+- Cubes retain stable spatial order while live; they do not sort by status.
+- The agent mark identifies Claude Code, Codex, or Amplifier.
+- The cube's color communicates state; urgent states also retain a glyph/label so
+  color is never the only signal.
+- Pinned conversations have a complete violet frame around the cube.
 
-Synthesis from a dedicated research pass (cognitive science + human-swarm supervision):
+### Expanded overview
 
-1. **Attention residue** (Leroy): switching from an unfinished thread leaves part of working memory stuck. Resumption cost scales with how much context must be rebuilt.
-2. **DARPA swarm studies:** ONE human supervised 100+ robots when (a) agents contact the human only on *exceptions*, (b) status is aggregated, not streamed. Both conditions are design requirements here.
-3. **Most evidence-backed feature: auto-written resumption notes.** Surfacing "where you stopped + next action" when re-entering a thread measurably cuts resumption cost. (Perch: pin a 3-line "since you looked" note on click-to-front — planned, not built.)
-4. **Raid-frame discipline** (MMO UI research): tiny fixed-position edge indicators let one human track 25 entities while doing something else. Color+icon carry state; **motion reserved exclusively for "needs you NOW".**
-5. Stable spatial positions matter for ≤ ~7 active things; if agent #15 costs more attention than agent #3, the design failed.
-6. Interruption economics: an agent asking a question costs the agent nothing and the human ~20 min of reload. 12 agents hitting "need you" every 20–90 min = an interruption machine. **Exception-only contacts; batch the rest for natural breakpoints.**
-7. Trust: if a status indicator ever says "running" when the agent died, trust collapses within ~2 incidents. Truthful state is the religion (staleness must be *displayed as stale*, never silently trusted).
+- Hovering the island opens a transient overview. Clicking/pinning keeps it open.
+- Rows are intentionally **one-to-one and vertically aligned with the cubes**.
+  The row and its cube use the same session order and exact 30 pt pitch.
+- Hovering either side highlights the matching row/cube pair.
+- Header lenses show all, working, needs-you, or problems. A lens only dims
+  unrelated sessions; it never filters, reorders, or removes them.
+- Recently closed sessions may appear as compact rows when the active list is
+  short. **See all** is always the full history entry point.
 
-## 4. Competitive landscape (already researched)
+This replaced the earlier grouped overview. The grouped browser prototype remains
+in the repository for comparison, but the owner approved the aligned model because
+it makes cube identity obvious while preserving visible working status.
 
-- Category exploded 2025–26: Claude Squad, Conductor, Superset, Emdash, etc. All converged on **terminal multiplexers or kanban lists**. Everyone solved worktree isolation + list visibility.
-- **Whitespace = ambient awareness layer** ("commander of attention"): which of my 12 agents needs me right now and why, readable at zero glance cost, across tools, WITHOUT opening anything. People are hand-rolling ntfy hook scripts to get this.
-- Vibe Kanban (best-known) shut down April 2026; cited human-as-bottleneck pain. Cautionary, not fatal.
-- Nobody has: cross-tool ambient rail, conflict pre-warning ("agents X and Y converging on same files"), long-thread memory, approval batching.
-- Sherlocking risk is real (Anthropic/Cursor/Warp could build native). Moat = the neutral **ASE protocol** (below): tool-makers adopt a neutral substrate rather than build one for each other.
+### Detail and history
 
-## 5. Skeptic findings (red team already ran — these shaped the design)
+- Clicking a cube or row pins that session's detail inside the same bezel surface.
+- Detail shows title, agent, path, truthful status, freshness, and summary.
+- **Open Session** uses the existing `FocusEngine`; it always reports the outcome.
+- Genuine approvals/questions also show Snooze and Dismiss.
+- Titles can be renamed manually. They are session-specific, normalized, and may
+  be up to 48 characters.
+- Pinning applies to the exact conversation and keeps it at the top.
+- **See all sessions** opens an attached searchable library, grouped by Pinned,
+  Today, Yesterday, Previous 7 days, and Older.
+- Closed Claude Code, Codex, and Amplifier sessions can be resumed when their local
+  transcript still exists.
 
-1. **Interruption-commons trap:** naive build becomes Slack-with-tenants → the disease, not the cure. Mitigations: exception-only interruption ("I'm done" ≠ exception; "I'm blocked" = exception), triage cards batch to max 3 visible, no sound, no badges, snooze.
-2. **Week-3 failure modes:** stale indicators → trust collapse; notification extinction (users start ignoring pops). Mitigations: staleness must be *visible*; motion is one-shot only; batching defaults ON.
-3. **Kill criteria (bake in from day 1):** local-only instrumentation must show: >60% unprompted reopen on day 4; indicator accuracy >99% at week 2; batching kept ON; ≥80% of "done" states reviewed <24h. If context switches go UP vs baseline, kill.
-4. Cheapest validation (skipped per user decision — build directly): hand-maintained menu-bar file test. Mentioned here so you know it was considered and why it was skipped.
+### Friendly character
 
-## 6. The design (locked decisions)
+The approved native face is eyes only: subtle cursor tracking, idle saccades,
+random blinks every roughly 2.6–6.5 seconds, sleep/wake, and a short happy-eye arc
+when the attention queue clears. The owner rejected a mouth and noisier/misaligned
+facial experiments. Preserve the current native `EyeModel`/`EyesView` as the visual
+reference.
 
-Codename "The Perch". Three layers:
+## 3. State semantics
 
-- **L1 — The Rail (default, always on):** 36px-wide, full-height borderless panel docked to the **right screen edge**. One 24px tile per agent session, 6px spacing, top-pinned. Fixed positions forever: new sessions append at bottom; ended sessions fade and are removed after 10s, **leaving a gap that is NOT compacted**. State via color+icon, NO sound, NO looping animation, NO numeric badges, tiles never reorder.
-- **L2 — Triage cards (on exception):** when a session enters `needs_input` with priority med/high, a card slides out left of the rail (≤150ms, no bounce): project, one-line summary, answer-buttons **Open session / Snooze 15m / Dismiss**. Max 3 visible; rest queue behind a "N more waiting" text footer. Clicking a non-needs-input tile shows a read-only info card. Clickto-front terminal integration (iTerm2) is v1-stubbed (prints cwd), real later.
-- **L3 — The Office (zoom, on-demand only):** user's "Minecraft-dungeons map" idea DEMOTED from ambient layer to a hotkey zoom-out generated from real project topology, used at day-start/orientation, closes on selection. **Lobby, never a hangout.** A map you must go look AT costs a context switch — that's why it's not the default. Build L3 only after L1+L2 land and are used.
+`SessionPresentation.displayState(for:)` is the single product-facing translation
+from ASE state to UI state. Do not reproduce this mapping in individual views.
 
-Hard invariants (non-negotiable): truthful state or no state · exception-only interrupts · fixed spatial positions · no sound/badges/loops · human is the only decision-maker · everything reachable without the map.
-
-## 7. Architecture & what's BUILT (accurate as of this doc)
-
-```
-perch/
-├── PROJECT.md               ← this file
-├── spec/ASE.md              ← Agent Session Events protocol v1 (the moat)
-├── adapters/claude-code/
-│   ├── ase-emit.sh          ← hook stdin JSON -> ASE event translator
-│   ├── install.sh           ← merges hooks into ~/.claude/settings.json (backup-first, idempotent)
-│   └── uninstall.sh         ← restores backup
-├── adapters/universal/
-│   ├── ase-watch            ← tails ANY harness's transcripts -> ASE (amplifier, codex, …)
-│   ├── install.sh           ← LaunchAgent com.perch.ase-watch (no harness config touched)
-│   └── uninstall.sh
-├── shim/ase-wrap            ← `ase-wrap --project NAME -- <any cmd>` wraps ANY CLI agent
-└── app/                     ← the macOS app — v1+v2 BUILT (swift build clean, demo verified).
-```
-
-**Three sensing strategies, descending fidelity.** Perch is only as good as the
-states it can see, and almost no harness has hooks:
-
-| Strategy | Covers | Sees `needs_input`? |
+| Appearance | Meaning | Current rule |
 |---|---|---|
-| Hooks (`adapters/claude-code`) | Claude Code | **Yes** — the `Notification` hook |
-| Transcript tail (`adapters/universal/ase-watch`) | amplifier, codex, (claude-code opt-in) | No — turn start/stop only, plus codex approval events if the install emits them |
-| Wrap (`shim/ase-wrap`) | any command | No — start/exit only |
+| vivid electric blue | working | fresh `working` event |
+| dim blue | working, but stale | `working` without a recent heartbeat |
+| yellow/amber | needs the user | approval or answer genuinely pending |
+| vermillion | problem | blocked or failed |
+| green | recently completed | `done` within the last 1 wall-clock hour |
+| gray | ready/idle | idle, or completion older than 1 hour |
+| purple | starting | spawned |
+| dim gray | ended | closed/ended conversation |
 
-They compose safely: `ase-watch` never overwrites a registry file whose `agent`
-differs from what it derived, and skips Claude Code by default so hooks stay
-authoritative. Adding a harness = one `Harness` subclass + one `HARNESSES` entry.
+Green is an acknowledgement, not a permanent identity. A new prompt returns the
+session to blue. The one-hour window is intentionally simple wall-clock time for
+v1; it can be tuned after real use. Do not switch to “screen-open time” without an
+explicit product decision and a reliable activity source.
 
-Deliberately NOT used: Codex's `notify` config slot. It supports one command and
-on this machine it is already held by Codex Computer Use; taking it would break
-that. Transcript tailing needs no harness cooperation at all.
+Input detection currently works as follows:
 
-**ASE protocol (the shared contract — everything else hangs off this):**
-- Stateless emitters send newline-delimited JSON to unix socket `~/.agents/events.sock` (best-effort) AND always atomically write latest state to registry file `~/.agents/sessions/<session-uuid>.json` (tmp+rename). **Registry files are the source of truth for consumers; rehydration = scan the directory.**
-- Event schema (exact):
-```json
-{"v":1,"session":"<uuid>","agent":"claude-code","parent":"<uuid|null>","project":"<name>","cwd":"<path>","ts":"<iso8601>","event":"spawned|working|idle|needs_input|blocked|done|failed|ended","summary":"<one line>","artifact":"<pr-url|file|null>","attention":{"priority":"low|med|high","expires":"<iso8601|null>"}}
+- **Claude Code:** official `PermissionRequest` plus pre/post-tool hooks.
+- **Codex:** unmatched escalated-exec and `request_user_input` call IDs remain
+  pending until their corresponding outputs arrive.
+- **Amplifier:** question-tool state remains pending until a later steering/user
+  answer signal, because auto mode can otherwise make yellow flash too briefly.
+- Codex and Amplifier transcript activity emits 15-second working heartbeats so a
+  genuinely active conversation does not immediately look stale.
+
+When confidence is low, show a calm or stale state; never invent “needs you.”
+
+## 4. Titles, summaries, and session age
+
+Perch currently requires no API key and makes no network request for naming or
+summarization.
+
+Title priority is:
+
+1. the user's manual session title;
+2. the tool's own local metadata;
+3. a deterministic cleaned title from the first meaningful user prompt;
+4. the project/folder fallback.
+
+Local metadata sources:
+
+- Claude: `sessions-index.json`, custom titles, summary/first prompt, then transcript.
+- Codex: local `~/.codex/state_*.sqlite` thread name/title and preview metadata.
+- Amplifier: local session name/description, then first prompt.
+
+Summaries preserve the last meaningful task and remove lifecycle noise, Markdown,
+terminal formatting, and conversational filler. They must not claim work the
+transcript did not report. The deterministic approach was chosen specifically so
+the future open-source app is useful without users supplying LLM credentials.
+
+Visibility rules:
+
+- Pinned sessions remain visible.
+- Working, needs-you, blocked, and failed live sessions remain on the rail until
+  their truthful state changes.
+- Calm, unpinned live sessions age off the rail after 24 hours.
+- Recently closed sessions remain discoverable in the expanded surface/library.
+- The history library remembers local conversations independently of rail cleanup.
+
+## 5. Architecture and data flow
+
+```text
+Claude hooks ------------------+
+Codex/Amplifier transcripts ---+--> ~/.agents/sessions/*.json --> SessionStore ---+
+ase-wrap for other CLIs -------+                                           |       |
+                                                                            |       v
+local Claude/Codex/Amplifier transcripts --> SessionHistoryStore ----------+--> UI
+                                                                                    |
+                                                                      Focus / Resume
 ```
-- `needs_input` is the crown-jewel event — the only interruptive one.
-- Claude Code hook mapping (installer wires these into settings): `SessionStart→spawned`, `UserPromptSubmit→working` (summary=truncated prompt), `Notification→needs_input` (high priority if "permission" in message), `Stop→done`, `SessionEnd→ended`.
-- Foundation was smoke-tested: shim emits spawned→done/failed→ended correctly, registry files validated, installers tested in sandbox HOME.
 
-## 8. v1+v2 app — BUILT (Aug 6). Historical spec below, kept for reference.
+The registry is the live source of truth. History enriches it and retains closed
+conversation metadata, but must never override a newer live ASE record.
 
-v1 (section 8 spec below) and all six v2 features (DESIGN-V2.md build order) are implemented and the build is green. Original spec text:
+Key files:
 
-- **Location:** `app/`. SwiftPM executable, `swift-tools-version:5.9`, `platforms: [.macOS(.v14)]`, target `Perch`, path `Sources/Perch`. NO Xcode project, NO storyboard. Build with `tools/perch-dev build`.
-- **Files:** `main.swift`, `AppDelegate.swift`, `Models.swift`, `SessionStore.swift`, `RailWindow.swift`, `TileView.swift`, `CardPanel.swift`, plus `NOTES.md`.
-- **main.swift:** `NSApplication.shared`, `setActivationPolicy(.accessory)` (menu-bar app, no Dock icon), retain AppDelegate, `app.run()`.
-- **Models.swift:** `SessionFile` Codable struct matching the schema verbatim (`needs_input` via CodingKeys or raw-value enum case `needsInput = "needs_input"`); `Slot` runtime struct: id, file?, endedAt?, snoozedUntil?, dismissed, emphasisNeedsInput, emphasisFailed; ISO8601 parse helper (try with + without fractional seconds).
-- **SessionStore.swift:** @MainActor ObservableObject; polls `~/.agents/sessions/*.json` every 1s (synchronous main-thread scan is fine); merges into first-seen-order slots; transition handling: into needs_input → set emphasis flag + fire onNeedsInput unless dismissed/snoozed/low-priority/expired-attention; into failed → flash flag; into ended → record endedAt, nil-out file after 10s (gap preserved); leaving needs_input → reset dismissed/snoozed (fresh episode). Expose `attentionQueue`, `snooze(id, 900)`, `dismiss(id)`, `consumeEmphasis(id)`; computed `isStaleWorking` (working with ts older than 90s → render dimmed). **PERCH_DEMO=1:** skip files, seed 5 fake sessions cycling working/idle/needs_input/blocked/done/failed/ended every ~2.5s with varied priorities so UI is testable hands-free.
-- **RailWindow.swift:** NSPanel [.borderless, .nonactivatingPanel], level .statusBar, collectionBehavior [.canJoinAllSpaces, .stationary, .ignoresCycle, .fullScreenAuxiliary], transparent, shadowless, 36px wide × full screen height at right edge; re-dock on screen-parameter changes; NSHostingView hosting SwiftUI rail (VStack of TileView, top-pinned, empty-state dot when no sessions).
-- **TileView.swift:** 24px tile; colors: working=blue(bolt.fill), idle=gray(moon.zzz.fill), needs_input=amber(questionmark)+amber border stroke, blocked=red(hand.raised.fill), done=green(checkmark)+green dot, failed=red(xmark), spawned=purple(sparkle), ended=50% opacity; nil slot = Color.clear gap. Needs-input emphasis = ONE-SHOT scale 1→1.15→1 (~300ms, consume flag so never repeats). Failed flash = one-shot red overlay. Tap → callback.
-- **CardPanel.swift:** second nonactivating panel left of rail, ~292px wide, height fits content, orderOut when empty. Queue mode: up to 3 cards + "N more waiting". Spotlight mode on tile tap (decision buttons if needs_input, read-only otherwise, "All (N)" back button). Buttons: Open session (v1 stub: `print("[Perch] open-session cwd=...")`), Snooze 15m, Dismiss. Entry slide ≤150ms easeOut, nonactivating (must never steal focus).
-- **AppDelegate.swift:** wires store→rail render, store.onNeedsInput→cards.notifyNeedsInput, rail tap→cards.showSpotlight. Print one startup line for headless verification.
-- **Then:** `swift build` until clean → run demo smoke test → `git commit`.
+- `spec/ASE.md` — wire contract for live Agent Session Events.
+- `adapters/claude-code/ase-emit.sh` — high-fidelity Claude hook adapter.
+- `adapters/universal/ase-watch` — Codex/Amplifier transcript watcher.
+- `shim/ase-wrap` — low-fidelity wrapper for another CLI.
+- `app/Sources/Perch/AppDelegate.swift` — composes store, history, rail, focus,
+  and resume behavior.
+- `SessionStore.swift` — live ASE truth, stable slots, attention, retirement.
+- `SessionHistoryStore.swift` — transcript scanning, remembered sessions, rail and
+  overview eligibility, and resumability.
+- `SessionPresentation.swift` — semantic status, title, path, and summary rules.
+- `SessionOverviewPresentation.swift` — aligned rows and non-destructive lenses;
+  it also retains older grouped-section helpers.
+- `PerchInteractionCoordinator.swift` — collapsed, transient overview, pinned
+  overview/detail/rename, library, and library-detail states.
+- `RailWindow.swift` — AppKit panel geometry, hover polling, and top-level SwiftUI
+  composition. This is the highest-risk UI file.
+- `UnifiedOverviewView.swift`, `UnifiedDetailView.swift`, `SessionLibraryView.swift`
+  — the attached native surfaces.
+- `TileView.swift`, `AgentMarkView.swift` — cube state and agent identity.
+- `Prefs.swift` — icons, manual aliases, and exact-session pins.
+- `Focus.swift` — focus an existing terminal session.
+- `Resume.swift` — reopen a saved Claude/Codex/Amplifier conversation.
+- `prototype/` — disposable browser simulation with fake data only.
 
-## 9. After v1 app (roadmap, priority order)
+## 6. Geometry and performance invariants
 
-1. iTerm2 click-to-front (screen coords or Python API — see iTerm2 docs; fall back AppleScript focusing by TTY).
-2. 3-line "since you looked" resumption note pinned on click-to-front (most evidence-backed feature — don't skip).
-3. Global hotkey triage (⌘1/⌘2/⌘3 clears cards without leaving current window; Guitar-Hero-style chord flow).
-4. Staleness heartbeat for shim-wrapped agents (30s) + visible stale rendering everywhere.
-5. Conflict radar: watch file paths in registries; pre-warn when two agents converge on same files (nobody on market has this).
-6. Instrumentation (local-only): glance counts, dismiss/snooze rates, resumption latency, indicator-accuracy spot log. The kill-criteria dashboard.
-7. The Office zoom-view (L3) — only after L1/L2 proven in daily use.
-8. Packaging: signed/notarized DMG + brew, one-step onboarding that runs the Claude Code hook installer; launchd login item.
+Read `app/NOTES.md` and `docs/FEEDBACK-LOOP.md` before touching UI geometry.
+The following rules came from real regressions:
 
-## 10. Environment pitfalls (learned the hard way on this machine)
+1. The `NSPanel` owns geometry; SwiftUI fills it. Do not give the root hosted view
+   an intrinsic frame that can resize the window.
+2. The right edge stays flush with the bezel. The panel is static and the island
+   animates inside its reserved slack; hover must never resize the panel itself.
+3. The island is top-right anchored and currently expands left/down without clipping.
+4. `panelHeight()` depends only on stable fleet/rail count, never hover, status lens,
+   queue count, selection, or a transient row.
+5. The hover zone is the union of collapsed geometry and the live panel frame, so
+   expanding cannot move the surface out from under the cursor.
+6. Use one coordinate space per calculation (`visibleFrame`; account for Cocoa's
+   y-up coordinates).
+7. Active slot identity and order remain stable. Gaps and cleanup must not cause
+   live sessions to jump.
+8. Overview rows and cubes share the exact order and 30 pt pitch.
+9. Hover is polled at 15 Hz. Do not replace it casually with SwiftUI `.onHover`.
+10. Only `EyesView` observes `EyeModel`. Re-observing the 15 Hz eye model in
+    `RailView` invalidates the whole scroll surface and makes scrolling rough.
 
-- **`python3` on PATH is a 0-byte Homebrew stub that exits 0 doing nothing.** All foundation scripts probe `print(7)` and fall back to `/usr/bin/python3`; `ASE_PYTHON` env override exists. Reuse `ase_find_python` — never trust `command -v python3`.
-- bash is 3.2 (no `wait -n`); zombie-poll gotcha: `kill -0` succeeds on zombies and `ps -o stat=` returns empty for them — shim handles it; keep that pattern.
-- Claude Code hooks have **no periodic heartbeat** — state stays "last event" until contradicted; staleness display is the consumer's job.
-- Two self-delegated builder agents died mid-turn producing plans instead of files. Lesson: **build code directly in small sequential steps; delegate only truly parallel independent work.**
-- Todo/mode tools intermittently reject params with phantom whitespace — don't burn turns on them.
+Never “verify” a layout change only by reading the code. Run the geometry checks
+and inspect the real app or demo.
 
-## 11. How to verify success (recap)
+## 7. Product invariants
 
-- Week-1: does Gabriel/dad keep the rail visible all day without disabling it?
-- Week-2: indicators >99% truthful; no "it said running but it was dead" events.
-- Week-4: still installed; context-switch feel is lower, not higher. Users describe it as "quiet", never "noisy".
-- If it becomes an interruption generator: kill or redesign. That is the one unforgivable failure mode.
+- Truthful state is more important than a complete-looking state.
+- Only genuine user input requests may interrupt visually.
+- Stable spatial identity beats clever sorting.
+- Urgent meaning is not conveyed by color alone.
+- Motion is brief, bounded, reduced-motion aware, and quiet by default.
+- No default sound, badges, or looping alarms.
+- Opening/focusing/resuming never fails silently.
+- Perch never rewrites tool transcripts or modifies conversation history.
+- Session truth and UI navigation state stay separate.
+- The current organizer mode never answers an agent or approves an action.
 
----
+## 8. Build, install, and verify
 
-*Doc last updated: 2026-08-06. Status: foundation + v1 app + all six v2 features built and committed. Next actions: eyes-on-glass demo pass, iTerm2 click-to-front, 'since you looked' resumption note, then roadmap §9.*
+Run commands from the repository root:
+
+```bash
+tools/perch-dev build       # Swift build in ~/Library/Caches/Perch/build
+tools/perch-dev run         # build and restart only the native app
+tools/perch-dev install     # build + reinstall hooks, watcher, and app
+tools/perch-dev status      # installation and live registry summary
+tools/perch-dev demo        # synthetic native UI
+tools/perch-dev prototype   # browser prototype on 127.0.0.1:4173
+tools/perch-dev check       # native build + deterministic geometry checks
+```
+
+After changing an adapter, use `tools/perch-dev install`, not only `run`, because
+the running hook/watcher copies must be refreshed.
+
+Focused checks:
+
+```bash
+swift test --package-path app --scratch-path "$HOME/Library/Caches/Perch/build"
+/usr/bin/python3 -m unittest adapters/claude-code/test_ase_emit.py \
+  adapters/universal/test_ase_watch.py
+cd prototype && npm run build
+git diff --check
+```
+
+At baseline the last full verification was:
+
+- 25 native Swift tests passed;
+- 16 adapter tests passed;
+- 153 deterministic geometry checks passed;
+- the app was installed and restarted successfully.
+
+Use `tools/perch-bezel` when the visual edge weld, clipping, or animation path
+changes. Add a regression check for every geometry bug fixed.
+
+## 9. Runtime locations and machine-specific notes
+
+- Build scratch: `~/Library/Caches/Perch/build`
+- Live registry: `~/.agents/sessions/*.json`
+- Adapter/app logs: `~/.agents/logs/`
+- Installed runtime helpers: `~/.agents/bin/`
+- Preferences: `~/Library/Application Support/Perch/prefs.json`
+- History cache: `~/Library/Application Support/Perch/history.json`
+- Claude hook configuration: `~/.claude/settings.json`
+- On this Mac, migrated ownership makes `~/Library/LaunchAgents` unreliable.
+  Installers therefore may use `~/.agents/launchagents`; after login/restart,
+  rerun `tools/perch-dev install` until ownership is repaired.
+- The repo is iCloud-synced. Do not put Swift build artifacts inside it.
+- The app is currently unsigned/unpackaged and runs as an accessory app with no
+  Dock icon or in-app Quit command.
+
+## 10. Prototype versus native
+
+The browser prototype is a decision tool, not production code. It contains fake
+sessions and experiments that may not belong in the app. Current prototype-only
+ideas include:
+
+- right/left/top/bottom placement controls;
+- optional urgency arm/flag, off by default;
+- playful relocation animation using curved black arms and legs;
+- grouped-versus-aligned comparison controls;
+- decorative status animation experiments.
+
+The native app is the real product and uses live ASE/history data. New visual
+behavior should normally be approved in the prototype, then implemented through
+native presentation seams without copying prototype state logic into `SessionStore`.
+
+There is also an unmerged character-motion spike in a separate worktree:
+
+- worktree: `/private/tmp/perch-character-motion`
+- branch: `experiment/character-motion`
+- commit: `6909abd` (`experiment with curved character motion`)
+
+It explores descending the bezel, walking across the bottom, and climbing the
+opposite side with curved, thick black limbs. It passed its prototype build, but
+the owner explicitly considers this lower priority and it is **not approved for
+native implementation**.
+
+## 11. Remaining roadmap
+
+### Near term
+
+1. Live-test and tune the newly aligned overview/status lenses with real fleets.
+2. Tune the one-hour green completion window only after observing real use.
+3. Improve terminal focus coverage for iTerm2/tmux and exact native-app chats.
+4. Add a normal Preferences/Quit surface and notification-invasiveness controls.
+5. Package, sign, notarize, and make onboarding one step.
+
+### Approved direction, not yet native
+
+1. Placement presets: right, left, top near the notch, and bottom.
+2. Multi-monitor placement persistence/follow-active-display policy.
+3. Optional playful urgency gesture (arm/flag), disabled by default and bounded.
+
+Placement is a geometry refactor, not a cosmetic switch: `RailWindow`, silhouette
+weld side, expansion direction, hover geometry, and verification all assume the
+right edge today.
+
+### Later / exploratory
+
+- Rich “since you looked” resumption notes.
+- Conflict radar when multiple agents converge on the same files.
+- Local-only usage/accuracy instrumentation.
+- A fuller agent-manager mode that can coordinate work. This is a distinct,
+  explicit future mode; organizer behavior remains the safe default.
+- Character travel between screen edges after the basic placement system is solid.
+
+Avoid adding an LLM dependency merely for names or summaries. An optional local or
+user-configured enhancement can be explored later, but the zero-key deterministic
+path must remain first-class for open-source users.
+
+## 12. Continuation checklist
+
+Before editing:
+
+1. Read this file, `README.md`, and the files directly involved.
+2. For UI work, read `docs/FEEDBACK-LOOP.md` and the geometry section of
+   `app/NOTES.md` in full.
+3. Check `git status`; preserve unrelated user/agent changes.
+4. Decide whether the behavior is already approved natively or belongs in the
+   prototype first.
+
+Before handing off:
+
+1. Run proportionate unit/adapter tests and `tools/perch-dev check` for native UI.
+2. Run `git diff --check`.
+3. If adapters changed, reinstall them; if native code changed, restart the app.
+4. Update this document when a decision, architecture boundary, state rule,
+   runtime location, or roadmap item materially changes.
+
+## 13. Historical references
+
+- `docs/PROTOTYPE-TO-NATIVE.md` — the workflow that produced the unified surface.
+- `docs/DESIGN-EXPANDED.md` — older expanded-state reasoning and rejected options.
+- `app/DESIGN-V2.md` — motion/personality rationale.
+- `app/NOTES.md` — detailed implementation traps and geometry history.
+- `BACKLOG.md` — older backlog; useful for provenance, but several items are now
+  completed or superseded. Use §11 above for the current roadmap.
+- `git log --oneline` — authoritative implementation sequence.
+
+The strongest original rationale still applies: many parallel agents turn the
+human into the bottleneck; a calm exception-oriented awareness layer reduces
+context switching better than another terminal multiplexer or kanban board.

@@ -1,5 +1,9 @@
 # Perch backlog — future work
 
+> **Historical backlog.** Several entries below are completed or superseded. Use
+> `PROJECT.md` §11 for the current roadmap and this file only for provenance and
+> older implementation notes.
+
 Everything the user has asked for beyond what is built, captured 2026-08-06/07 in
 their own framing, ordered roughly by how much each unlocks. Items struck through are
 done; see the build order in the session notes and `docs/DESIGN-EXPANDED.md`.

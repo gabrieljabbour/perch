@@ -1,5 +1,9 @@
 # Perch
 
+> Continuing this project with another AI? Start with [`PROJECT.md`](PROJECT.md),
+> the canonical current-state handoff covering decisions, architecture, invariants,
+> runtime setup, verification, and the remaining roadmap.
+
 Perch is a quiet macOS session switcher for Claude Code, Codex, and Amplifier.
 It lives against the right bezel, shows one stable cube per coding session, and
 answers four questions without making you search through terminal windows:
@@ -76,8 +80,9 @@ local CLI transcripts ───────────────────�
 - `tools/perch-check` and `tools/perch-bezel` — analytic and optical UI checks.
 - `docs/PROTOTYPE-TO-NATIVE.md` — the current boundary and implementation order
   for moving approved prototype behavior into the macOS app.
-- `PROJECT.md` and the design documents — historical decisions and rationale;
-  this README is the current operational guide.
+- `PROJECT.md` — canonical project context and AI continuation handoff.
+- The remaining design documents preserve historical rationale and implementation
+  traps; use them when `PROJECT.md` routes you there.
 
 ## Core rules
 
