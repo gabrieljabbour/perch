@@ -197,11 +197,11 @@ struct RailView: View {
         // the screen edge that way). Around the island sits transparent slack
         // (slackLeft/slackTop/slackBottom) so the stretch has room instead of clipping.
         //
-        // THE STRIP DOES NOT PARTICIPATE IN THE CROSSFADE. Eyes and tiles are single
-        // instances pinned to the bezel in both states (see `strip`); only the rows
-        // fade. Two reasons: a tile rendered twice runs its one-shot emphasis twice
-        // and the invisible copy can eat the pulse, and two eye rows at different
-        // positions dissolving into each other is what made the eyes "snap".
+        // Eyes remain one stable instance in both states. Tiles also keep their
+        // geometry, but visually yield to the expanded roster: its status grouping
+        // cannot line up with the rail's stable order, and showing both implied a
+        // false row-to-tile mapping. The roster's own glyph is authoritative while
+        // expanded; the exact same rail tiles return when it collapses.
         //
         // The rows are laid out ONCE at their final width and revealed by a growing
         // clip. Laying them out at the animating width would re-wrap text on every
@@ -211,7 +211,7 @@ struct RailView: View {
                 .opacity(expanded ? 1 : 0)
                 .offset(x: expanded ? 0 : 6)   // rows arrive with the wall, not in place
                 .animation(RailWindow.fadeAnimation(expanding: expanded), value: expanded)
-            strip
+            strip(expanded: expanded)
         }
         .frame(width: islandW, height: islandH, alignment: .topTrailing)
         .clipShape(IslandShape(tipRadius: expanded ? 16 : 8))
@@ -254,15 +254,13 @@ struct RailView: View {
         }
     }
 
-    // MARK: The strip — eyes + tiles, welded to the bezel in BOTH states
+    // MARK: The strip — stable eyes + collapsed session map
 
-    /// A tile's position IS its identity, so the column never moves, never
-    /// reorders, never compacts, and never disappears. Expanding used to hide it and
-    /// substitute position-free roster chips, which taught the user the opposite.
-    ///
-    /// Tiles are a MAP. The signal rows beside them are a QUEUE (priority-ordered).
-    /// The map is what keeps the display honest; the queue answers "what next".
-    private var strip: some View {
+    /// A collapsed tile's position is stable identity, so the column never moves,
+    /// reorders, or compacts. Expanded rows are intentionally grouped by meaning,
+    /// not position; the tiles fade without leaving layout so those two incompatible
+    /// orderings are never presented as though they should align.
+    private func strip(expanded: Bool) -> some View {
         let queuedIDs = Set(store.attentionQueue.map(\.id))
         let leaning = store.attentionQueue.first?.id
         return VStack(spacing: RailWindow.eyeGap) {
@@ -300,6 +298,11 @@ struct RailView: View {
                     .animation(.easeInOut(duration: 0.25), value: leaning)
                 }
             }
+            .opacity(expanded ? 0 : 1)
+            .scaleEffect(expanded ? 0.92 : 1, anchor: .trailing)
+            .allowsHitTesting(!expanded)
+            .accessibilityHidden(expanded)
+            .animation(.easeOut(duration: expanded ? 0.10 : 0.16), value: expanded)
             Spacer(minLength: 0)
         }
         .padding(.vertical, RailWindow.padV)
