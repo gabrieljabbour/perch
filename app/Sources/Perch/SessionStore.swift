@@ -151,6 +151,9 @@ final class SessionStore: ObservableObject {
     /// else gets minutes. A live `handle.pid` overrides all of this (see liveness).
     static let abandonedAfterAsk: TimeInterval = 6 * 3600
     static let abandonedAfterOther: TimeInterval = 20 * 60
+    /// Calm open terminals are intentionally remembered for the same one-day
+    /// horizon as the rail/library policy. A dead reported PID still ends now.
+    static let abandonedAfterCalm: TimeInterval = 24 * 3600
 
     /// How long an ended tile stays on the rail as a dimmed stub, then as a gap,
     /// before the slot is removed and its registry file cleaned up.
@@ -208,8 +211,14 @@ final class SessionStore: ObservableObject {
                 // the tile's fade-and-close timer.
                 retired[f.session] = f.ts
             } else if f.event != .ended {
-                let limit = (f.event == .needsInput || f.event == .blocked)
-                    ? Self.abandonedAfterAsk : Self.abandonedAfterOther
+                let limit: TimeInterval
+                if f.event == .needsInput || f.event == .blocked {
+                    limit = Self.abandonedAfterAsk
+                } else if f.event == .idle || f.event == .done {
+                    limit = Self.abandonedAfterCalm
+                } else {
+                    limit = Self.abandonedAfterOther
+                }
                 if age > limit {
                     f = f.replacingEvent(.ended, summary: "abandoned (no events)")
                     retired[f.session] = f.ts

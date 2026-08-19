@@ -89,7 +89,7 @@ struct SessionLibraryView: View {
         Button { onSelect(record.id) } label: {
             HStack(spacing: 9) {
                 ZStack {
-                    RoundedRectangle(cornerRadius: 6).fill(TileView.color(for: record.file))
+                    RoundedRectangle(cornerRadius: 6).fill(TileView.color(for: record.file, now: now))
                     AgentMarkView(agent: record.file.agent, size: 12)
                 }
                 .frame(width: 24, height: 24)
@@ -111,7 +111,7 @@ struct SessionLibraryView: View {
                     }
                     HStack(spacing: 6) {
                         Text(record.isLive
-                             ? SessionPresentation.displayState(for: record.slot).statusLabel
+                             ? SessionPresentation.displayState(for: record.slot, now: now).statusLabel
                              : (record.isResumable ? "Closed · resumable" : "History unavailable"))
                             .font(.system(size: 9, weight: .semibold))
                             .foregroundStyle(record.isLive ? .secondary : Color.white.opacity(0.48))

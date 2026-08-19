@@ -175,6 +175,7 @@ struct RailView: View {
     let onResume: (HistoricalSession) -> Void
 
     @State private var stretchY: CGFloat = 1.0
+    @State private var overviewLens: SessionStatusLens = .all
 
     private var festivity: Bool {
         ProcessInfo.processInfo.environment["PERCH_FESTIVITY"] != "off"
@@ -292,6 +293,7 @@ struct RailView: View {
                             .stroke(Color.white.opacity(hovered ? 0.35 : 0), lineWidth: 1)
                             .allowsHitTesting(false)
                     )
+                    .opacity(tileIncludedByLens(slot) ? 1 : 0.22)
                     // The lean: the head of the queue — or whatever the cursor is on
                     // — leans 2pt out of the wall. It moves into the capsule's 6pt
                     // padding, so unlike rotating the capsule it can never clip.
@@ -346,21 +348,30 @@ struct RailView: View {
     }
 
     private func overview(pinned: Bool) -> some View {
-        let records = history.overviewRecords(liveSlots: store.slots, now: store.now)
-        let slots = records.map(\.slot)
-        let nativeTitles = Dictionary(uniqueKeysWithValues: records.compactMap { record in
+        let overviewRecords = history.overviewRecords(liveSlots: store.slots, now: store.now)
+        let currentRecords = railRecords
+        let recentRecords = overviewRecords.filter { !$0.isLive && !$0.pinned }
+        let nativeTitles = Dictionary(uniqueKeysWithValues: overviewRecords.compactMap { record in
             record.history.title.map { (record.id, $0) }
         })
         return UnifiedOverviewView(
-            sections: SessionOverviewPresentation.sections(
-                for: slots,
-                pinnedIDs: Set(records.filter(\.pinned).map(\.id)),
-                recentlyClosedIDs: Set(records.filter { !$0.isLive }.map(\.id)),
-                nativeTitles: nativeTitles
+            rows: SessionOverviewPresentation.rows(
+                for: currentRecords.map(\.slot),
+                pinnedIDs: Set(currentRecords.filter(\.pinned).map(\.id)),
+                nativeTitles: nativeTitles,
+                now: store.now
+            ),
+            recentlyClosedRows: SessionOverviewPresentation.rows(
+                for: recentRecords.map(\.slot),
+                recentlyClosedIDs: Set(recentRecords.map(\.id)),
+                nativeTitles: nativeTitles,
+                now: store.now
             ),
             now: store.now,
             pinned: pinned,
             totalRemembered: allRecords.count,
+            hoveredSessionID: store.hoveredSlotID,
+            lens: $overviewLens,
             onSelect: { slot in
                 interaction.select(slot.id)
                 syncExpansion()
@@ -368,6 +379,17 @@ struct RailView: View {
             onShowAll: { interaction.showLibrary(); syncExpansion() },
             onCollapse: collapse
         )
+    }
+
+    private func tileIncludedByLens(_ slot: Slot) -> Bool {
+        switch interaction.state {
+        case .transientOverview, .pinnedOverview:
+            return overviewLens.matches(
+                SessionPresentation.displayState(for: slot, now: store.now)
+            )
+        default:
+            return true
+        }
     }
 
     @ViewBuilder
@@ -455,8 +477,8 @@ final class RailWindow {
     static let eyeGap: CGFloat = 8
     static let tileH: CGFloat = 24
     static let tileGap: CGFloat = 6
-    /// Approximate overview row pitch used only by deterministic hover probes.
-    static let expandedRowH: CGFloat = 52
+    /// Overview rows share the exact rail pitch so every centerline matches.
+    static let expandedRowH: CGFloat = tileH + tileGap
     /// Expansion always grows downward enough to read as a real surface change.
     static let minGrow: CGFloat = 38
 
@@ -846,11 +868,12 @@ final class RailWindow {
             guard i < records.count else { return nil }
             return records[i].id
         }
-        // The signal rows: 46pt rows on a 52pt pitch, priority-ordered.
-        let queue = Array(store.attentionQueue.prefix(5))
+        // The expanded roster uses the exact same order and 30pt pitch as the
+        // rail. This is the core cube-to-row identity promise.
+        let records = railRecords
         let i = Int(dy / RailWindow.expandedRowH)
-        guard i < queue.count else { return nil }
-        return queue[i].id
+        guard i < records.count else { return nil }
+        return records[i].id
     }
 
     /// Poll-driven hover: inside -> expand immediately; outside -> collapse

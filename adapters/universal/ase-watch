@@ -363,9 +363,9 @@ class Amplifier(Harness):
         "tool:pre": "working",
         "llm:request": "working",
         "provider:request": "working",
-        "execution:end": "idle",
-        "prompt:complete": "idle",
-        "orchestrator:complete": "idle",
+        "execution:end": "done",
+        "prompt:complete": "done",
+        "orchestrator:complete": "done",
         "session:end": "ended",
     }
 
@@ -476,7 +476,7 @@ class Amplifier(Harness):
             summary = task or activity or response or "working"
         elif state == "needs_input":
             summary = activity or task or "needs your input"
-        elif state == "idle":
+        elif state in ("idle", "done"):
             summary = response or task or "turn complete, awaiting input"
         elif state == "ended":
             summary = task or response or "session ended"
@@ -496,7 +496,7 @@ class Codex(Harness):
     # they are listed even though a given install may never emit them.
     MAP = {
         "task_started": "working",
-        "task_complete": "idle",
+        "task_complete": "done",
         "turn_aborted": "idle",
         "exec_approval_request": "needs_input",
         "apply_patch_approval_request": "needs_input",
@@ -680,7 +680,7 @@ class Codex(Harness):
             state, summary = "spawned", task or answer or "session started"
         elif state == "working":
             summary = task or summary or answer or "working"
-        elif state == "idle" and not meaningful_summary(summary):
+        elif state in ("idle", "done") and not meaningful_summary(summary):
             summary = answer or task or summary
         priority = "high" if state == "needs_input" else "low"
         if state == "needs_input" and pending_input:

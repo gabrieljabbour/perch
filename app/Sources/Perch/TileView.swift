@@ -65,7 +65,7 @@ struct TileView: View {
     private func tile(_ f: SessionFile) -> some View {
         ZStack {
             RoundedRectangle(cornerRadius: 6)
-                .fill(Self.color(for: f))
+                .fill(Self.color(for: f, now: now))
             if f.event == .needsInput {
                 RoundedRectangle(cornerRadius: 6)
                     .strokeBorder(Self.needsColor(f), lineWidth: 1.5)
@@ -93,7 +93,7 @@ struct TileView: View {
             } else if !stateOwnsGlyph {
                 AgentMarkView(agent: f.agent, size: 13)
             } else {
-                Image(systemName: Self.symbol(for: f))
+                Image(systemName: Self.symbol(for: f, now: now))
                     .font(.system(size: 11, weight: .semibold))
                     .foregroundStyle(.white)
             }
@@ -104,7 +104,7 @@ struct TileView: View {
                 AgentMarkView(agent: f.agent, size: 7)
                     .offset(x: -8, y: 8)
             }
-            if f.event == .done {
+            if SessionPresentation.isRecentCompletion(f, now: now) {
                 Circle()
                     .fill(Color(red: 0.2, green: 0.85, blue: 0.45))
                     .frame(width: 5, height: 5)
@@ -134,26 +134,31 @@ struct TileView: View {
         f.attention?.kind == .question ? Palette.question : Palette.confirm
     }
 
-    static func color(for f: SessionFile) -> Color {
+    static func color(for f: SessionFile, now: Date = Date()) -> Color {
         switch f.event {
         case .working:    return Palette.working
         case .idle:       return Color.gray.opacity(0.55)
         case .needsInput: return needsColor(f)
         case .blocked:    return Palette.vermillion
-        case .done:       return Color(red: 0.20, green: 0.75, blue: 0.40)
+        case .done:
+            return SessionPresentation.isRecentCompletion(f, now: now)
+                ? Color(red: 0.20, green: 0.75, blue: 0.40)
+                : Color.gray.opacity(0.55)
         case .failed:     return Palette.vermillion
         case .spawned:    return Color(red: 0.55, green: 0.45, blue: 0.95)
         case .ended:      return Color.gray.opacity(0.40)
         }
     }
 
-    static func symbol(for f: SessionFile) -> String {
+    static func symbol(for f: SessionFile, now: Date = Date()) -> String {
         switch f.event {
         case .working:    return "bolt.fill"
         case .idle:       return "moon.zzz.fill"
         case .needsInput: return f.attention?.kind == .question ? "questionmark" : "checkmark.circle.fill"
         case .blocked:    return "hand.raised.fill"
-        case .done:       return "checkmark"
+        case .done:
+            return SessionPresentation.isRecentCompletion(f, now: now)
+                ? "checkmark" : "moon.zzz.fill"
         case .failed:     return "xmark"
         case .spawned:    return "sparkle"
         case .ended:      return "minus"

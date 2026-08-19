@@ -238,7 +238,9 @@ struct UnifiedDetailView: View {
     }
 
     private var file: SessionFile? { slot.file }
-    private var displayState: SessionDisplayState { SessionPresentation.displayState(for: slot) }
+    private var displayState: SessionDisplayState {
+        SessionPresentation.displayState(for: slot, now: now)
+    }
     private var statusLabel: String {
         historicalClosed ? (resumable ? "Closed · resumable" : "History unavailable")
             : displayState.statusLabel

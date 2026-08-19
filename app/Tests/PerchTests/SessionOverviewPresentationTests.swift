@@ -40,6 +40,22 @@ final class SessionOverviewPresentationTests: XCTestCase {
         XCTAssertEqual(sections.first?.rows.first?.nativeTitle, "Improve session naming")
     }
 
+    func testAlignedRowsPreserveRailOrderAndStatusLensOnlyChangesEmphasis() {
+        let slots = [
+            slot("ready", event: .idle),
+            slot("working", event: .working),
+            slot("needs", event: .needsInput, kind: .question),
+        ]
+        let rows = SessionOverviewPresentation.rows(for: slots)
+
+        XCTAssertEqual(rows.map(\.id), ["ready", "working", "needs"])
+        XCTAssertEqual(rows.filter { SessionStatusLens.working.matches($0.displayState) }.map(\.id),
+                       ["working"])
+        XCTAssertEqual(rows.filter { SessionStatusLens.needsYou.matches($0.displayState) }.map(\.id),
+                       ["needs"])
+        XCTAssertEqual(rows.map(\.id), ["ready", "working", "needs"])
+    }
+
     func testPinnedAndRecentlyClosedHaveDedicatedPlacement() {
         let slots = [slot("ready", event: .idle), slot("pinned", event: .ended),
                      slot("recent", event: .ended)]

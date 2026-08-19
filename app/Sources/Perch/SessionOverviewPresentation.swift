@@ -1,3 +1,5 @@
+import Foundation
+
 /// A session row prepared for the unified overview without making any view or
 /// layout decisions. Keeping the original slot preserves its stable identity;
 /// keeping the derived state lets the eventual view render truthful detail
@@ -6,8 +8,25 @@ struct SessionOverviewRow: Identifiable {
     let slot: Slot
     let displayState: SessionDisplayState
     let nativeTitle: String?
+    let pinned: Bool
+    let recentlyClosed: Bool
 
     var id: String { slot.id }
+}
+
+/// A status lens highlights work without moving any row or rail cube. The stable
+/// geometry remains the source of identity; the lens only changes emphasis.
+enum SessionStatusLens: String, CaseIterable {
+    case all, working, needsYou, problems
+
+    func matches(_ state: SessionDisplayState) -> Bool {
+        switch self {
+        case .all: return true
+        case .working: return state.group == .working
+        case .needsYou: return state.group == .needsYou
+        case .problems: return state.group == .problem
+        }
+    }
 }
 
 /// One non-empty overview bucket. Sections are emitted in product order by
@@ -25,11 +44,31 @@ struct SessionOverviewSection: Identifiable {
 /// This is intentionally separate from `SessionStore`: grouping is a
 /// presentation concern and must never compact or reorder the bezel itself.
 enum SessionOverviewPresentation {
+    static func rows(
+        for slots: [Slot],
+        pinnedIDs: Set<String> = [],
+        recentlyClosedIDs: Set<String> = [],
+        nativeTitles: [String: String] = [:],
+        now: Date = Date()
+    ) -> [SessionOverviewRow] {
+        slots.compactMap { slot in
+            guard slot.file != nil else { return nil }
+            return SessionOverviewRow(
+                slot: slot,
+                displayState: SessionPresentation.displayState(for: slot, now: now),
+                nativeTitle: nativeTitles[slot.id],
+                pinned: pinnedIDs.contains(slot.id),
+                recentlyClosed: recentlyClosedIDs.contains(slot.id)
+            )
+        }
+    }
+
     static func sections(
         for slots: [Slot],
         pinnedIDs: Set<String> = [],
         recentlyClosedIDs: Set<String> = [],
-        nativeTitles: [String: String] = [:]
+        nativeTitles: [String: String] = [:],
+        now: Date = Date()
     ) -> [SessionOverviewSection] {
         var pinned: [SessionOverviewRow] = []
         var needsYou: [SessionOverviewRow] = []
@@ -40,22 +79,19 @@ enum SessionOverviewPresentation {
         var inactive: [SessionOverviewRow] = []
         var recentlyClosed: [SessionOverviewRow] = []
 
-        for slot in slots {
-            // A nil file is a deliberate gap in the bezel, not an overview row.
-            guard slot.file != nil else { continue }
-
-            let displayState = SessionPresentation.displayState(for: slot)
-            let row = SessionOverviewRow(
-                slot: slot,
-                displayState: displayState,
-                nativeTitle: nativeTitles[slot.id]
-            )
-
-            if pinnedIDs.contains(slot.id) {
+        for row in rows(
+            for: slots,
+            pinnedIDs: pinnedIDs,
+            recentlyClosedIDs: recentlyClosedIDs,
+            nativeTitles: nativeTitles,
+            now: now
+        ) {
+            let displayState = row.displayState
+            if row.pinned {
                 pinned.append(row)
                 continue
             }
-            if recentlyClosedIDs.contains(slot.id) {
+            if row.recentlyClosed {
                 recentlyClosed.append(row)
                 continue
             }

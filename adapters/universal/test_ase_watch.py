@@ -45,7 +45,7 @@ class SummaryExtractionTests(unittest.TestCase):
         harness = watcher.Amplifier()
         harness._head_cache[path] = ("amp-session", "/tmp/project")
         observation = harness.observe(path)
-        self.assertEqual(observation.event, "idle")
+        self.assertEqual(observation.event, "done")
         self.assertEqual(observation.summary, "Improve session summaries")
 
     def test_amplifier_extracts_delegate_job_instead_of_agent_name_only(self):
@@ -121,7 +121,7 @@ class SummaryExtractionTests(unittest.TestCase):
             {"payload": {"type": "task_complete", "last_agent_message": "Implemented deterministic cleanup."}},
         ])
         observation = watcher.Codex().observe(path)
-        self.assertEqual(observation.event, "idle")
+        self.assertEqual(observation.event, "done")
         self.assertEqual(observation.summary, "Implemented deterministic cleanup.")
 
     def test_codex_escalated_tool_call_is_needs_approval_until_output(self):
@@ -208,7 +208,7 @@ class SummaryExtractionTests(unittest.TestCase):
                 },
             }) + "\n")
         completed = harness.observe(path)
-        self.assertEqual(completed.event, "idle")
+        self.assertEqual(completed.event, "done")
         self.assertEqual(completed.summary, "Fixed live status tracking.")
 
     def test_codex_ignores_subagent_transcripts_that_inherit_parent_session_id(self):

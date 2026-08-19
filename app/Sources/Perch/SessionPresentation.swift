@@ -79,7 +79,17 @@ enum SessionDisplayState: Equatable {
 /// Keeping this translation in one place prevents the rail surfaces from slowly
 /// developing different names for the same session.
 enum SessionPresentation {
-    static func displayState(for slot: Slot) -> SessionDisplayState {
+    /// Green is a recent completion acknowledgement, not a permanent session
+    /// identity. After one hour an open completed conversation becomes calm gray
+    /// "ready" while retaining its summary and exact conversation history.
+    static let recentCompletionDuration: TimeInterval = 60 * 60
+
+    static func isRecentCompletion(_ file: SessionFile, now: Date = Date()) -> Bool {
+        guard file.event == .done, let timestamp = ISODate.parse(file.ts) else { return false }
+        return now.timeIntervalSince(timestamp) < recentCompletionDuration
+    }
+
+    static func displayState(for slot: Slot, now: Date = Date()) -> SessionDisplayState {
         guard let file = slot.file else { return .ended }
         switch file.event {
         case .spawned: return .starting
@@ -88,7 +98,7 @@ enum SessionPresentation {
         case .needsInput:
             return file.attention?.kind == .question ? .needsAnswer : .needsApproval
         case .blocked: return .blocked
-        case .done: return .done
+        case .done: return isRecentCompletion(file, now: now) ? .done : .ready
         case .failed: return .failed
         case .ended: return .ended
         }

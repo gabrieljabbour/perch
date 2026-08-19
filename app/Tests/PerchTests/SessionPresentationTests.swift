@@ -2,6 +2,25 @@ import XCTest
 @testable import Perch
 
 final class SessionPresentationTests: XCTestCase {
+    func testCompletionIsGreenForOneHourThenBecomesReady() {
+        let now = Date(timeIntervalSince1970: 2_000_000)
+        let recent = SessionFile(
+            session: "recent", ts: ISODate.from(now.addingTimeInterval(-3_599)), event: .done
+        )
+        let old = SessionFile(
+            session: "old", ts: ISODate.from(now.addingTimeInterval(-3_601)), event: .done
+        )
+
+        XCTAssertEqual(
+            SessionPresentation.displayState(for: Slot(id: "recent", file: recent), now: now),
+            .done
+        )
+        XCTAssertEqual(
+            SessionPresentation.displayState(for: Slot(id: "old", file: old), now: now),
+            .ready
+        )
+    }
+
     func testBuildsDeterministicTitleFromFirstPrompt() {
         XCTAssertEqual(
             SessionPresentation.title(from: "Hey, can you fix the login button alignment? More details follow."),
