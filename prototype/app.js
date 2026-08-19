@@ -1,10 +1,15 @@
 const initialSessions = [
-  { id: "amplifier", name: "Amplifier", agent: "Claude Code", folder: "~/dev/amplifier-app-tui", state: "needs", status: "Needs approval", summary: "Auto-mode setup flagged permission rules for review.", age: "3m", needsAction: true },
-  { id: "voice", name: "Voice", agent: "Codex", folder: "~/Documents/Codex/realtime-voice-chat", state: "working", status: "Working", summary: "Connecting streaming responses to the microphone controls.", age: "now", needsAction: false },
-  { id: "perch", name: "Perch", agent: "Codex", folder: "~/Desktop/codeProjects/perch", state: "working", status: "Working", summary: "Prototyping a clearer session navigation model.", age: "1m", needsAction: false },
-  { id: "website", name: "Website", agent: "Amplifier", folder: "~/jabbour-agency", state: "done", status: "Done", summary: "Landing page changes are finished.", age: "8m", needsAction: false },
-  { id: "home", name: "Home", agent: "Claude Code", folder: "~", state: "ready", status: "Ready", summary: "Waiting at the prompt.", age: "14m", needsAction: false },
-  { id: "images", name: "Images", agent: "Amplifier", folder: "~/image-pipeline", state: "problem", status: "Problem", summary: "The upload failed after the network connection dropped.", age: "2m", needsAction: false },
+  { id: "amplifier", name: "Amplifier", agent: "Claude Code", folder: "~/dev/amplifier-app-tui", state: "needs", status: "Needs approval", summary: "Auto-mode setup flagged permission rules for review.", age: "3m", lastUsedMinutes: 3, needsAction: true, closed: false, resumable: true, pinned: false },
+  { id: "voice", name: "Voice", agent: "Codex", folder: "~/Documents/Codex/realtime-voice-chat", state: "working", status: "Working", summary: "Connecting streaming responses to the microphone controls.", age: "now", lastUsedMinutes: 0, needsAction: false, closed: false, resumable: true, pinned: false },
+  { id: "perch", name: "Perch", agent: "Codex", folder: "~/Desktop/codeProjects/perch", state: "working", status: "Working", summary: "Prototyping the session library and recently closed flow.", age: "1m", lastUsedMinutes: 1, needsAction: false, closed: false, resumable: true, pinned: true },
+  { id: "website", name: "Website", agent: "Amplifier", folder: "~/jabbour-agency", state: "done", status: "Done", summary: "Landing page changes are finished.", age: "8m", lastUsedMinutes: 8, needsAction: false, closed: false, resumable: true, pinned: false },
+  { id: "home", name: "Home", agent: "Claude Code", folder: "~", state: "ready", status: "Ready", summary: "Waiting at the prompt.", age: "14m", lastUsedMinutes: 14, needsAction: false, closed: false, resumable: true, pinned: false },
+  { id: "images", name: "Images", agent: "Amplifier", folder: "~/image-pipeline", state: "problem", status: "Problem", summary: "The upload failed after the network connection dropped.", age: "2m", lastUsedMinutes: 2, needsAction: false, closed: false, resumable: true, pinned: false },
+  { id: "minyan", name: "Minyan", agent: "Codex", folder: "~/codeProjects/minyan-now", state: "closed", status: "Closed · resumable", summary: "Finished connecting the location-aware minyan list.", age: "2h", lastUsedMinutes: 128, needsAction: false, closed: true, resumable: true, pinned: false },
+  { id: "shield", name: "Shield", agent: "Claude Code", folder: "~/codeProjects/screen-shield", state: "closed", status: "Closed · resumable", summary: "Stopped after verifying the menu-bar protection state.", age: "18h", lastUsedMinutes: 1_080, needsAction: false, closed: true, resumable: true, pinned: false },
+  { id: "invoice", name: "Invoices", agent: "Amplifier", folder: "~/agency/invoice-tool", state: "closed", status: "Closed · resumable", summary: "The PDF export is complete and ready for another pass.", age: "yesterday", lastUsedMinutes: 2_100, needsAction: false, closed: true, resumable: true, pinned: false },
+  { id: "portfolio", name: "Portfolio", agent: "Claude Code", folder: "~/Sites/portfolio", state: "closed", status: "Closed · resumable", summary: "Paused after the responsive gallery cleanup.", age: "5d", lastUsedMinutes: 7_340, needsAction: false, closed: true, resumable: true, pinned: false },
+  { id: "research", name: "Research", agent: "Codex", folder: "~/Documents/research", state: "closed", status: "History unavailable", summary: "This transcript was removed by Codex cleanup.", age: "12d", lastUsedMinutes: 17_600, needsAction: false, closed: true, resumable: false, pinned: false },
 ];
 
 let sessions = initialSessions.map((session) => ({ ...session }));
@@ -12,6 +17,8 @@ let mode = "collapsed";
 let pinned = false;
 let selectedID = null;
 let editingName = false;
+let detailOrigin = "overview";
+let libraryQuery = "";
 let collapseTimer = null;
 let toastTimer = null;
 let blinkTimer = null;
@@ -209,9 +216,17 @@ function updatedText(age) {
   return age === "now" ? "updated now" : `updated ${age} ago`;
 }
 
+function byMostRecent(a, b) {
+  return a.lastUsedMinutes - b.lastUsedMinutes;
+}
+
+function railSessions() {
+  return sessions.filter((session) => session.pinned || (!session.closed && session.lastUsedMinutes < 1_440));
+}
+
 function renderRail() {
-  cubeList.innerHTML = sessions.map((session) => `
-    <button class="cube ${session.state}" type="button" data-session-id="${escapeHTML(session.id)}"
+  cubeList.innerHTML = railSessions().map((session) => `
+    <button class="cube ${session.state}${session.pinned ? " pinned" : ""}" type="button" data-session-id="${escapeHTML(session.id)}"
       aria-label="${escapeHTML(session.name)} — ${escapeHTML(session.status)}"
       aria-current="${selectedID === session.id ? "true" : "false"}"
       title="${escapeHTML(session.agent)} · ${escapeHTML(session.name)} · ${escapeHTML(session.status)}">
@@ -229,10 +244,10 @@ function renderRail() {
 
 function row(session) {
   return `
-    <button class="session-row" type="button" data-session-id="${escapeHTML(session.id)}">
+    <button class="session-row${session.closed ? " closed" : ""}${session.pinned ? " pinned" : ""}" type="button" data-session-id="${escapeHTML(session.id)}">
       <span class="row-glyph ${session.state}" aria-hidden="true">${brandMark(session)}</span>
       <span class="row-main">
-        <span class="row-titleline"><span class="row-title">${escapeHTML(session.name)}</span><span class="row-agent">${escapeHTML(session.agent)}</span></span>
+        <span class="row-titleline"><span class="row-title">${escapeHTML(session.name)}</span><span class="row-agent">${escapeHTML(session.agent)}</span>${session.pinned ? '<span class="row-pin">Pinned</span>' : ""}</span>
         <span class="row-summary">${escapeHTML(session.summary)}</span>
       </span>
       <span class="row-age">${escapeHTML(session.age)}</span>
@@ -245,22 +260,74 @@ function group(label, items) {
   return `<section class="group" aria-label="${escapeHTML(label)}"><h2 class="group-label">${escapeHTML(label)} <span>${items.length}</span></h2>${items.map(row).join("")}</section>`;
 }
 
+function wireSessionRows(origin) {
+  surface.querySelectorAll(".session-row").forEach((button) => {
+    button.addEventListener("click", () => showDetail(button.dataset.sessionId, { origin }));
+  });
+}
+
 function renderOverview() {
-  const needs = sessions.filter((session) => session.needsAction);
-  const problems = sessions.filter((session) => session.state === "problem");
-  const working = sessions.filter((session) => session.state === "working");
-  const ready = sessions.filter((session) => ["ready", "done"].includes(session.state));
+  const visible = railSessions();
+  const pinnedSessions = visible.filter((session) => session.pinned).sort(byMostRecent);
+  const ordinary = visible.filter((session) => !session.pinned && !session.closed);
+  const needs = ordinary.filter((session) => session.needsAction);
+  const problems = ordinary.filter((session) => session.state === "problem");
+  const working = ordinary.filter((session) => session.state === "working");
+  const ready = ordinary.filter((session) => ["ready", "done"].includes(session.state));
+  const recentlyClosed = sessions
+    .filter((session) => session.closed && !session.pinned && session.lastUsedMinutes < 1_440)
+    .sort(byMostRecent)
+    .slice(0, 2);
+  const liveCount = sessions.filter((session) => !session.closed).length;
   surface.innerHTML = `
     <div class="surface-header">
-      <div class="surface-heading"><h1>Sessions</h1><p>${sessions.length} live · ${needs.length ? `${needs.length} needs you` : "nothing needs you"}${problems.length ? ` · ${problems.length} problem` : ""}</p></div>
+      <div class="surface-heading"><h1>Sessions</h1><p>${liveCount} live · ${needs.length ? `${needs.length} needs you` : "nothing needs you"}${problems.length ? ` · ${problems.length} problem` : ""}</p></div>
       <span class="spacer"></span>
       ${pinned ? '<button class="icon-button" type="button" data-action="collapse" aria-label="Collapse Perch">×</button>' : ""}
     </div>
-    ${group("Needs you", needs)}${group("Problems", problems)}${group("Working", working)}${group("Ready", ready)}
-    <p class="overview-footer">Click a session to pin its details</p>
+    ${group("Pinned", pinnedSessions)}${group("Needs you", needs)}${group("Problems", problems)}${group("Working", working)}${group("Ready", ready)}${group("Recently closed", recentlyClosed)}
+    <button class="see-all" type="button" data-action="library"><span><strong>See all sessions</strong><small>${sessions.length} remembered across Claude, Codex, and Amplifier</small></span><span aria-hidden="true">›</span></button>
   `;
-  surface.querySelectorAll(".session-row").forEach((button) => button.addEventListener("click", () => showDetail(button.dataset.sessionId)));
+  wireSessionRows("overview");
   surface.querySelector('[data-action="collapse"]')?.addEventListener("click", collapse);
+  surface.querySelector('[data-action="library"]').addEventListener("click", showLibrary);
+}
+
+function renderLibrary() {
+  const query = libraryQuery.trim().toLowerCase();
+  const matches = sessions
+    .filter((session) => !query || [session.name, session.agent, session.folder, session.summary].some((value) => value.toLowerCase().includes(query)))
+    .sort(byMostRecent);
+  const pinnedSessions = matches.filter((session) => session.pinned);
+  const ordinary = matches.filter((session) => !session.pinned);
+  const today = ordinary.filter((session) => session.lastUsedMinutes < 1_440);
+  const yesterday = ordinary.filter((session) => session.lastUsedMinutes >= 1_440 && session.lastUsedMinutes < 2_880);
+  const previousWeek = ordinary.filter((session) => session.lastUsedMinutes >= 2_880 && session.lastUsedMinutes < 10_080);
+  const older = ordinary.filter((session) => session.lastUsedMinutes >= 10_080);
+  const groupedRows = `${group("Pinned", pinnedSessions)}${group("Today", today)}${group("Yesterday", yesterday)}${group("Previous 7 days", previousWeek)}${group("Older", older)}`;
+  surface.innerHTML = `
+    <div class="surface-header library-header">
+      <button class="icon-button" type="button" data-action="back" aria-label="Back to current sessions">←</button>
+      <div class="surface-heading"><h1>All Sessions</h1><p>Sorted by when you last used them</p></div>
+      <span class="spacer"></span>
+      <button class="icon-button" type="button" data-action="collapse" aria-label="Collapse Perch">×</button>
+    </div>
+    <label class="library-search"><span aria-hidden="true">⌕</span><input type="search" id="librarySearch" placeholder="Search sessions, agents, or folders" value="${escapeHTML(libraryQuery)}" autocomplete="off" /></label>
+    <div class="library-scroll">${groupedRows || '<div class="library-empty"><strong>No matching sessions</strong><span>Try another project, agent, or folder.</span></div>'}</div>
+  `;
+  wireSessionRows("library");
+  surface.querySelector('[data-action="back"]').addEventListener("click", () => showOverview({ pin: true }));
+  surface.querySelector('[data-action="collapse"]').addEventListener("click", collapse);
+  const search = surface.querySelector("#librarySearch");
+  search.addEventListener("input", (event) => {
+    libraryQuery = event.target.value;
+    renderLibrary();
+    requestAnimationFrame(() => {
+      const nextSearch = surface.querySelector("#librarySearch");
+      nextSearch.focus();
+      nextSearch.setSelectionRange(nextSearch.value.length, nextSearch.value.length);
+    });
+  });
 }
 
 function renderDetail() {
@@ -291,17 +358,43 @@ function renderDetail() {
     surface.querySelectorAll('[data-action="cancel-rename"]').forEach((button) => button.addEventListener("click", () => { editingName = false; render(); }));
     return;
   }
+  const primaryLabel = session.closed
+    ? (session.resumable ? "Resume session" : "Session unavailable")
+    : "Open session";
+  const activityLabel = session.age === "now"
+    ? (session.closed ? "used now" : "updated now")
+    : `${session.closed ? "last used" : "updated"} ${session.age}`;
   surface.innerHTML = `
-    <div class="surface-header"><button class="icon-button" type="button" data-action="back" aria-label="Back to all sessions">←</button><span class="spacer"></span><button class="icon-button" type="button" data-action="collapse" aria-label="Collapse Perch">×</button></div>
+    <div class="surface-header"><button class="icon-button" type="button" data-action="back" aria-label="Back to ${detailOrigin === "library" ? "all" : "current"} sessions">←</button><span class="spacer"></span><button class="icon-button" type="button" data-action="collapse" aria-label="Collapse Perch">×</button></div>
     <section class="detail" aria-label="${escapeHTML(session.name)} session details">
-      <div><div class="detail-title-row"><h1>${escapeHTML(session.name)}</h1><button class="rename-trigger" type="button" data-action="rename">Rename</button></div><div class="detail-meta"><span class="agent-chip">${brandMark(session)}${escapeHTML(session.agent)}</span><span class="folder">${escapeHTML(session.folder)}</span></div></div>
-      <div class="status-card"><div class="status-line"><span class="status-dot ${session.state}" aria-hidden="true"></span><span class="status-label">${escapeHTML(session.status)}</span><span class="status-age">${escapeHTML(updatedText(session.age))}</span></div><p class="detail-summary">${escapeHTML(session.summary)}</p></div>
-      <div class="detail-actions"><button class="primary" type="button" data-action="open">Open session</button>${session.needsAction ? '<button class="secondary" type="button" data-action="snooze">Snooze 15m</button>' : ""}<span class="shortcut">esc to close</span></div>
+      <div><div class="detail-title-row"><h1>${escapeHTML(session.name)}</h1><button class="rename-trigger" type="button" data-action="rename">Rename</button><button class="pin-action${session.pinned ? " active" : ""}" type="button" data-action="pin">${session.pinned ? "◆ Pinned" : "◇ Pin to top"}</button></div><div class="detail-meta"><span class="agent-chip">${brandMark(session)}${escapeHTML(session.agent)}</span><span class="folder">${escapeHTML(session.folder)}</span></div></div>
+      <div class="status-card${session.closed ? " closed" : ""}"><div class="status-line"><span class="status-dot ${session.state}" aria-hidden="true"></span><span class="status-label">${escapeHTML(session.status)}</span><span class="status-age">${escapeHTML(activityLabel)}</span></div><p class="detail-summary">${escapeHTML(session.summary)}</p></div>
+      <div class="detail-actions"><button class="primary" type="button" data-action="open"${session.closed && !session.resumable ? " disabled" : ""}>${primaryLabel}</button>${session.needsAction ? '<button class="secondary" type="button" data-action="snooze">Snooze 15m</button>' : ""}<span class="shortcut">esc to close</span></div>
+      ${session.closed ? `<p class="resume-note">${session.resumable ? `Reopens this exact ${escapeHTML(session.agent)} conversation in its original folder.` : "The underlying tool removed this transcript, so Perch can only preserve its history."}</p>` : ""}
     </section>`;
-  surface.querySelector('[data-action="back"]').addEventListener("click", () => { selectedID = null; mode = "overview"; pinned = true; render(); });
+  surface.querySelector('[data-action="back"]').addEventListener("click", returnFromDetail);
   surface.querySelector('[data-action="collapse"]').addEventListener("click", collapse);
+  surface.querySelector('[data-action="pin"]').addEventListener("click", () => {
+    session.pinned = !session.pinned;
+    render();
+    showToast(session.pinned ? `${session.name} pinned to the top` : `${session.name} unpinned`);
+  });
   surface.querySelector('[data-action="rename"]').addEventListener("click", () => { editingName = true; render(); });
-  surface.querySelector('[data-action="open"]').addEventListener("click", () => { showToast(`Opening ${session.name}…`); window.setTimeout(collapse, 240); });
+  surface.querySelector('[data-action="open"]:not([disabled])')?.addEventListener("click", () => {
+    if (session.closed) {
+      session.closed = false;
+      session.state = "working";
+      session.status = "Resuming";
+      session.summary = `Reopening the saved ${session.agent} conversation in ${session.folder}.`;
+      session.age = "now";
+      session.lastUsedMinutes = 0;
+      showToast(`Resuming ${session.name} in a new terminal tab…`);
+    } else {
+      showToast(`Opening ${session.name}…`);
+    }
+    renderRail();
+    window.setTimeout(collapse, 520);
+  });
   surface.querySelector('[data-action="snooze"]')?.addEventListener("click", () => {
     session.needsAction = false;
     session.state = "ready";
@@ -316,12 +409,21 @@ function renderDetail() {
   });
 }
 
+function returnFromDetail() {
+  selectedID = null;
+  editingName = false;
+  mode = detailOrigin;
+  pinned = true;
+  render();
+}
+
 function render() {
   perch.dataset.mode = mode;
   perch.dataset.placement = placement;
   eyes.classList.toggle("attention", sessions.some((session) => session.needsAction));
   renderRail();
   if (mode === "overview") renderOverview();
+  if (mode === "library") renderLibrary();
   if (mode === "detail") renderDetail();
   if (mode === "collapsed") surface.innerHTML = "";
 }
@@ -335,9 +437,18 @@ function showOverview({ pin = false } = {}) {
   editingName = false;
   render();
 }
-function showDetail(id) {
+function showLibrary() {
+  window.clearTimeout(collapseTimer);
+  mode = "library";
+  pinned = true;
+  selectedID = null;
+  editingName = false;
+  render();
+}
+function showDetail(id, { origin = mode === "library" ? "library" : "overview" } = {}) {
   window.clearTimeout(collapseTimer);
   selectedID = id;
+  detailOrigin = origin;
   mode = "detail";
   pinned = true;
   editingName = false;
@@ -349,6 +460,8 @@ function collapse() {
   pinned = false;
   selectedID = null;
   editingName = false;
+  detailOrigin = "overview";
+  libraryQuery = "";
   render();
 }
 function showToast(message) {

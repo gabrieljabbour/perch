@@ -28,6 +28,13 @@ const requirements = [
   [css.includes('.urgent-pointer'), "missing optional pointing cue"],
   [css.includes('.traveling-playful'), "missing playful relocation treatment"],
   [js.includes("movePerch"), "missing relocation interaction"],
+  [css.includes('[data-mode="library"]'), "missing all-sessions library state"],
+  [js.includes("showLibrary"), "missing See All Sessions interaction"],
+  [js.includes('group("Recently closed"'), "missing recently closed preview"],
+  [js.includes("Resume session"), "missing closed-session resume action"],
+  [js.includes("session.pinned"), "missing persistent pin interaction"],
+  [css.includes(".cube.pinned"), "missing pinned cube treatment"],
+  [css.includes(".library-search"), "missing session-library search"],
   [openAILogo.includes("<svg"), "missing official OpenAI logo asset"],
 ];
 const failures = requirements.filter(([passes]) => !passes).map(([, message]) => message);
