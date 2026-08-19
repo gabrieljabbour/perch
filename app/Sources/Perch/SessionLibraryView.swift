@@ -17,21 +17,18 @@ struct SessionLibraryView: View {
             header
             search
             ScrollView(.vertical) {
-                LazyVStack(alignment: .leading, spacing: 13) {
-                    ForEach(sections, id: \.title) { section in
-                        VStack(alignment: .leading, spacing: 5) {
-                            HStack(spacing: 7) {
-                                Text(section.title.uppercased())
-                                Text("\(section.records.count)")
-                                Rectangle().fill(Color.white.opacity(0.07)).frame(height: 1)
-                            }
-                            .font(.system(size: 9, weight: .bold))
-                            .tracking(0.8)
-                            .foregroundStyle(.white.opacity(0.4))
-
-                            VStack(spacing: 2) {
-                                ForEach(section.records) { record in row(record) }
-                            }
+                // Rows, not whole date sections, are the lazy units. Keeping
+                // every date group inside one VStack eagerly created hundreds
+                // of buttons and made trackpad momentum visibly hitch.
+                LazyVStack(alignment: .leading, spacing: 2) {
+                    ForEach(listItems) { item in
+                        switch item {
+                        case let .header(title, count, first):
+                            sectionHeader(title: title, count: count)
+                                .padding(.top, first ? 0 : 11)
+                                .padding(.bottom, 3)
+                        case let .record(record):
+                            row(record)
                         }
                     }
                     if sections.isEmpty {
@@ -46,6 +43,7 @@ struct SessionLibraryView: View {
                 .padding(.bottom, 8)
             }
             .scrollIndicators(.never)
+            .scrollBounceBehavior(.basedOnSize)
         }
         .frame(width: 452, alignment: .topLeading)
     }
@@ -134,11 +132,41 @@ struct SessionLibraryView: View {
         let records: [SessionRecord]
     }
 
+    private enum ListItem: Identifiable {
+        case header(title: String, count: Int, first: Bool)
+        case record(SessionRecord)
+
+        var id: String {
+            switch self {
+            case let .header(title, _, _): return "header:\(title)"
+            case let .record(record): return "record:\(record.id)"
+            }
+        }
+    }
+
+    private var listItems: [ListItem] {
+        sections.enumerated().flatMap { index, section in
+            [.header(title: section.title, count: section.records.count, first: index == 0)]
+                + section.records.map(ListItem.record)
+        }
+    }
+
+    private func sectionHeader(title: String, count: Int) -> some View {
+        HStack(spacing: 7) {
+            Text(title.uppercased())
+            Text("\(count)")
+            Rectangle().fill(Color.white.opacity(0.07)).frame(height: 1)
+        }
+        .font(.system(size: 9, weight: .bold))
+        .tracking(0.8)
+        .foregroundStyle(.white.opacity(0.4))
+    }
+
     private var sections: [Section] {
         let needle = query.trimmingCharacters(in: .whitespacesAndNewlines).lowercased()
         let filtered = records.filter { record in
             needle.isEmpty || [name(record), record.file.project, record.file.cwd,
-                               record.file.summary, record.file.agent]
+                               record.history.title ?? "", record.file.summary, record.file.agent]
                 .contains { $0.lowercased().contains(needle) }
         }.sorted { $0.lastUsed > $1.lastUsed }
 
@@ -160,6 +188,7 @@ struct SessionLibraryView: View {
 
     private func name(_ record: SessionRecord) -> String {
         prefs.alias(for: record.file)
+            ?? record.history.title
             ?? SessionPresentation.projectName(project: record.file.project, cwd: record.file.cwd)
     }
 

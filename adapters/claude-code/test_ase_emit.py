@@ -46,6 +46,21 @@ class ClaudeSummaryMemoryTests(unittest.TestCase):
         stopped = self.emit("Stop", last_assistant_message="Added deterministic summary cleanup.")
         self.assertEqual(stopped["summary"], "Added deterministic summary cleanup.")
 
+    def test_permission_request_is_a_high_priority_confirmation(self):
+        waiting = self.emit(
+            "PermissionRequest",
+            tool_name="Bash",
+            tool_input={"command": "git push"},
+        )
+        self.assertEqual(waiting["event"], "needs_input")
+        self.assertEqual(waiting["summary"], "Approve Bash: git push")
+        self.assertEqual(waiting["attention"]["kind"], "confirm")
+        self.assertEqual(waiting["attention"]["priority"], "high")
+
+        resumed = self.emit("PostToolUse", tool_name="Bash", tool_input={"command": "git push"})
+        self.assertEqual(resumed["event"], "working")
+        self.assertEqual(resumed["summary"], "Running Bash")
+
 
 if __name__ == "__main__":
     unittest.main()

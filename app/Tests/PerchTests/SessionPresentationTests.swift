@@ -2,6 +2,12 @@ import XCTest
 @testable import Perch
 
 final class SessionPresentationTests: XCTestCase {
+    func testBuildsDeterministicTitleFromFirstPrompt() {
+        XCTAssertEqual(
+            SessionPresentation.title(from: "Hey, can you fix the login button alignment? More details follow."),
+            "Fix the login button alignment?"
+        )
+    }
     func testCleansMarkdownLinksAndFormattingNoise() {
         XCTAssertEqual(
             SessionPresentation.summary(

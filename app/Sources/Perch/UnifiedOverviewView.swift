@@ -30,6 +30,7 @@ struct UnifiedOverviewView: View {
                 .padding(.bottom, 8)
             }
             .scrollIndicators(.never)
+            .scrollBounceBehavior(.basedOnSize)
 
             Button(action: onShowAll) {
                 HStack {
@@ -123,7 +124,7 @@ struct UnifiedOverviewView: View {
 
                 VStack(alignment: .leading, spacing: 2) {
                     HStack(alignment: .firstTextBaseline, spacing: 5) {
-                        Text(displayName(for: file))
+                        Text(displayName(for: file, nativeTitle: row.nativeTitle))
                             .font(.system(size: 11, weight: .semibold))
                             .foregroundStyle(.white.opacity(0.92))
                             .lineLimit(1)
@@ -157,7 +158,7 @@ struct UnifiedOverviewView: View {
         .buttonStyle(.plain)
         .accessibilityElement(children: .ignore)
         .accessibilityLabel(accessibilityLabel(row: row, file: file))
-        .help("Show \(displayName(for: file))")
+        .help("Show \(displayName(for: file, nativeTitle: row.nativeTitle))")
     }
 
     private func statusGlyph(file: SessionFile, slot: Slot) -> some View {
@@ -177,7 +178,7 @@ struct UnifiedOverviewView: View {
             }
         }
         .frame(width: 22, height: 22)
-        .opacity(file.event == .ended ? 0.5 : (slot.isStaleWorking ? 0.45 : 1.0))
+        .opacity(file.event == .ended ? 0.5 : (slot.isStaleWorking ? 0.58 : 1.0))
         .accessibilityHidden(true)
     }
 
@@ -198,8 +199,9 @@ struct UnifiedOverviewView: View {
         return [liveText, needsText, problemText].joined(separator: " · ")
     }
 
-    private func displayName(for file: SessionFile) -> String {
+    private func displayName(for file: SessionFile, nativeTitle: String?) -> String {
         prefs.alias(for: file)
+            ?? nativeTitle
             ?? SessionPresentation.projectName(project: file.project, cwd: file.cwd)
     }
 
@@ -218,7 +220,7 @@ struct UnifiedOverviewView: View {
     }
 
     private func accessibilityLabel(row: SessionOverviewRow, file: SessionFile) -> String {
-        let name = displayName(for: file)
+        let name = displayName(for: file, nativeTitle: row.nativeTitle)
         let agent = SessionPresentation.agentName(file.agent)
         let summary = SessionPresentation.summary(file.summary, event: file.event)
         return "\(name), \(agent), \(row.displayState.statusLabel), \(summary), updated \(ageText(for: file))"

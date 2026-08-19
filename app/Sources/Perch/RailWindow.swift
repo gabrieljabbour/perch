@@ -166,7 +166,10 @@ struct EyesView: View {
 struct RailView: View {
     @ObservedObject var store: SessionStore
     @ObservedObject var history: SessionHistoryStore
-    @ObservedObject var eyes: EyeModel
+    // Eyes publish at 15Hz while following the cursor. EyesView observes that
+    // model directly; a plain reference here keeps pupil movement from
+    // invalidating the overview/library and interrupting scroll momentum.
+    let eyes: EyeModel
     @ObservedObject var interaction: PerchInteractionCoordinator
     let onOpen: (Slot) -> Void
     let onResume: (HistoricalSession) -> Void
@@ -345,11 +348,15 @@ struct RailView: View {
     private func overview(pinned: Bool) -> some View {
         let records = history.overviewRecords(liveSlots: store.slots, now: store.now)
         let slots = records.map(\.slot)
+        let nativeTitles = Dictionary(uniqueKeysWithValues: records.compactMap { record in
+            record.history.title.map { (record.id, $0) }
+        })
         return UnifiedOverviewView(
             sections: SessionOverviewPresentation.sections(
                 for: slots,
                 pinnedIDs: Set(records.filter(\.pinned).map(\.id)),
-                recentlyClosedIDs: Set(records.filter { !$0.isLive }.map(\.id))
+                recentlyClosedIDs: Set(records.filter { !$0.isLive }.map(\.id)),
+                nativeTitles: nativeTitles
             ),
             now: store.now,
             pinned: pinned,
@@ -369,6 +376,7 @@ struct RailView: View {
         let renaming = interaction.state == .rename(id) || interaction.state == .libraryRename(id)
         UnifiedDetailView(
             slot: record.slot,
+            nativeTitle: record.history.title,
             now: store.now,
             isRenaming: renaming,
             historicalClosed: !record.isLive,

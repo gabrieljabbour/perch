@@ -2,7 +2,8 @@
 # install.sh — wire Perch's ASE adapter into Claude Code hooks.
 #
 # Merges hook entries into ~/.claude/settings.json for these events:
-#   SessionStart, Stop, SessionEnd, UserPromptSubmit, Notification
+#   SessionStart, Stop, SessionEnd, UserPromptSubmit, Notification,
+#   PermissionRequest, PreToolUse, PostToolUse
 #
 # Guarantees:
 #   - Backs up settings.json to ~/.claude/settings.json.perch-backup first
@@ -20,7 +21,7 @@ ADAPTER_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
 SOURCE_EMITTER="$ADAPTER_DIR/ase-emit.sh"
 RUNTIME_DIR="${ASE_HOME:-$HOME/.agents}/bin"
 EMITTER="$RUNTIME_DIR/perch-claude-hook"
-HOOK_EVENTS="SessionStart Stop SessionEnd UserPromptSubmit Notification"
+HOOK_EVENTS="SessionStart Stop SessionEnd UserPromptSubmit Notification PermissionRequest PreToolUse PostToolUse"
 
 # Probe python3 by OUTPUT, not exit code: a broken PATH shim (e.g. a 0-byte
 # homebrew stub) can "succeed" while doing nothing. ASE_PYTHON overrides.

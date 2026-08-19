@@ -14,7 +14,10 @@
 # Mapping (Claude hook event -> ASE event):
 #   SessionStart      -> spawned
 #   UserPromptSubmit  -> working      (a turn just began)
-#   Notification      -> needs_input  (the crown jewel: permission/idle prompt)
+#   Notification      -> needs_input  (idle/question notification)
+#   PermissionRequest -> needs_input  (an exact tool approval request)
+#   PreToolUse        -> working      (a tool is entering permission evaluation)
+#   PostToolUse       -> working      (an approved tool completed)
 #   Stop              -> done         (turn complete, awaiting next instruction)
 #   SessionEnd        -> ended
 
@@ -85,7 +88,10 @@ def oneline(text, limit=80):
 EVENT_MAP = {
     "SessionStart":     "spawned",
     "UserPromptSubmit": "working",
+    "PreToolUse":       "working",
+    "PostToolUse":      "working",
     "Notification":     "needs_input",
+    "PermissionRequest":"needs_input",
     "Stop":             "done",
     "SessionEnd":       "ended",
 }
@@ -120,8 +126,16 @@ def meaningful(text):
 # Summary: the one line a human sees on the rail.
 if hook_event == "UserPromptSubmit":
     summary = oneline(payload.get("prompt", "")) or "working on prompt"
-elif hook_event == "Notification":
+elif hook_event in ("PreToolUse", "PostToolUse"):
+    tool = oneline(payload.get("tool_name", ""))
+    summary = oneline("Running " + tool) if tool else "working"
+elif hook_event in ("Notification", "PermissionRequest"):
     summary = oneline(payload.get("message", "")) or "needs your input"
+    if hook_event == "PermissionRequest" and not meaningful(summary):
+        tool = oneline(payload.get("tool_name", ""))
+        tool_input = payload.get("tool_input") if isinstance(payload.get("tool_input"), dict) else {}
+        detail = oneline(tool_input.get("command") or tool_input.get("file_path") or "")
+        summary = oneline("Approve %s%s" % (tool or "tool use", (": " + detail) if detail else ""))
     if not meaningful(summary) and meaningful(previous_summary):
         summary = oneline("Needs input for: " + previous_summary)
 elif hook_event == "SessionStart":
@@ -139,8 +153,11 @@ else:
 # Permission prompts are time-sensitive (they block real work) -> high.
 if ase_event == "needs_input":
     msg = s(payload.get("message")).lower()
-    priority = "high" if "permission" in msg else "med"
-    kind = "confirm" if any(word in msg for word in ("permission", "approve", "approval")) else "question"
+    is_permission = hook_event == "PermissionRequest" or any(
+        word in msg for word in ("permission", "approve", "approval")
+    )
+    priority = "high" if is_permission else "med"
+    kind = "confirm" if is_permission else "question"
 else:
     priority = "low"
     kind = None

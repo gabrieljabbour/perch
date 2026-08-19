@@ -111,7 +111,7 @@ struct TileView: View {
                     .offset(x: 9, y: -9)
             }
         }
-        .opacity(f.event == .ended ? 0.5 : (slot.isStaleWorking ? 0.45 : 1.0))
+        .opacity(f.event == .ended ? 0.5 : (slot.isStaleWorking ? 0.58 : 1.0))
     }
 
     @ViewBuilder
@@ -136,7 +136,7 @@ struct TileView: View {
 
     static func color(for f: SessionFile) -> Color {
         switch f.event {
-        case .working:    return Color(red: 0.25, green: 0.55, blue: 1.00)
+        case .working:    return Palette.working
         case .idle:       return Color.gray.opacity(0.55)
         case .needsInput: return needsColor(f)
         case .blocked:    return Palette.vermillion

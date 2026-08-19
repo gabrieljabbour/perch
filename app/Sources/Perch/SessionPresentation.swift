@@ -145,6 +145,15 @@ enum SessionPresentation {
         }
     }
 
+    /// A compact deterministic title for tools that have not generated one of
+    /// their own. This deliberately uses only the user's first prompt; it makes
+    /// no network request and never claims to understand later work.
+    static func title(from raw: String) -> String? {
+        let clean = cleanedSummary(raw)
+        guard !clean.isEmpty, !isGenericSummary(clean) else { return nil }
+        return limited(clean, to: 48)
+    }
+
     /// Deterministic cleanup for summaries sourced from terminal transcripts.
     /// It removes presentation syntax and conversational filler, but never tries
     /// to infer work that the emitter did not actually report.
@@ -205,6 +214,11 @@ enum SessionPresentation {
         )
         text = text.replacingOccurrences(
             of: #"(?i)^here(?:'|’)s what (?:i|we) (?:did|changed)\s*:\s*"#,
+            with: "",
+            options: .regularExpression
+        )
+        text = text.replacingOccurrences(
+            of: #"(?i)^(?:hi|hey|hello)[,!]\s+"#,
             with: "",
             options: .regularExpression
         )

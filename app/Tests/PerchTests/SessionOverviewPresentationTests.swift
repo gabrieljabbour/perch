@@ -31,6 +31,15 @@ final class SessionOverviewPresentationTests: XCTestCase {
         )
     }
 
+    func testNativeTitlesFollowTheirSessionRows() {
+        let slot = slot("named", event: .working)
+        let sections = SessionOverviewPresentation.sections(
+            for: [slot],
+            nativeTitles: ["named": "Improve session naming"]
+        )
+        XCTAssertEqual(sections.first?.rows.first?.nativeTitle, "Improve session naming")
+    }
+
     func testPinnedAndRecentlyClosedHaveDedicatedPlacement() {
         let slots = [slot("ready", event: .idle), slot("pinned", event: .ended),
                      slot("recent", event: .ended)]

@@ -1,5 +1,6 @@
 import Foundation
 import Combine
+import SQLite3
 
 struct HistoricalSession: Identifiable, Codable, Equatable, Sendable {
     enum Source: String, Codable, Sendable {
@@ -18,6 +19,7 @@ struct HistoricalSession: Identifiable, Codable, Equatable, Sendable {
     var source: Source
     var project: String
     var cwd: String
+    var title: String? = nil
     var summary: String
     var lastActivity: Date
     var lastOpened: Date? = nil
@@ -293,27 +295,41 @@ private extension HistoricalSession.Source {
 }
 
 enum SessionHistoryScanner {
+    private struct NativeMetadata {
+        var title: String?
+        var summary: String?
+    }
+
     static func scan(home: URL, existing: [String: HistoricalSession] = [:]) -> [HistoricalSession] {
         let previousByPath = Dictionary(uniqueKeysWithValues: existing.values
             .filter { !$0.transcriptPath.isEmpty }.map { ($0.transcriptPath, $0) })
-        return scanClaude(home: home, previous: previousByPath)
-            + scanCodex(home: home, previous: previousByPath)
+        let claudeMetadata = claudeSessionMetadata(home: home)
+        let codexMetadata = codexSessionMetadata(home: home)
+        return scanClaude(home: home, previous: previousByPath, metadata: claudeMetadata)
+            + scanCodex(home: home, previous: previousByPath, metadata: codexMetadata)
             + scanAmplifier(home: home, previous: previousByPath)
     }
 
-    private static func scanClaude(home: URL, previous: [String: HistoricalSession]) -> [HistoricalSession] {
+    private static func scanClaude(
+        home: URL,
+        previous: [String: HistoricalSession],
+        metadata: [String: NativeMetadata]
+    ) -> [HistoricalSession] {
         let root = home.appendingPathComponent(".claude/projects")
         return files(below: root) { $0.pathExtension == "jsonl" }.compactMap { url in
             // Top-level conversations are exactly projects/<encoded-cwd>/<uuid>.jsonl.
             let relative = url.path.replacingOccurrences(of: root.path + "/", with: "")
             guard relative.split(separator: "/").count == 2,
                   UUID(uuidString: url.deletingPathExtension().lastPathComponent) != nil else { return nil }
-            return cachedOrParse(url, previous: previous) { modified in
+            guard var session = cachedOrParse(url, previous: previous, parse: { modified in
                 let records = JSONL.headAndTail(url)
-                var cwd = "", user = "", assistant = ""
+                var cwd = "", user = "", assistant = "", customTitle: String?
                 for record in records {
                     cwd = string(record["cwd"]) ?? cwd
                     let type = string(record["type"])
+                    if type == "custom-title" {
+                        customTitle = compact(string(record["customTitle"])) ?? customTitle
+                    }
                     let message = record["message"] as? [String: Any]
                     let text = contentText(message?["content"] ?? record["prompt"])
                     if type == "user", !text.isEmpty { user = text }
@@ -322,19 +338,31 @@ enum SessionHistoryScanner {
                 let project = projectName(cwd: cwd)
                 return HistoricalSession(
                     id: url.deletingPathExtension().lastPathComponent, source: .claude,
-                    project: project, cwd: cwd, summary: clean(assistant.isEmpty ? user : assistant),
+                    project: project, cwd: cwd, title: customTitle,
+                    summary: clean(assistant.isEmpty ? user : assistant),
                     lastActivity: modified, transcriptPath: url.path,
                     transcriptModifiedAt: modified, resumable: true
                 )
-            }
+            }) else { return nil }
+
+            // Prefer Claude's resume-picker title. Older conversations whose
+            // stale index no longer points at a transcript get a local fallback
+            // from the first user prompt exactly once, then keep it in cache.
+            session.title = metadata[session.id]?.title ?? session.title
+                ?? firstClaudePrompt(url).flatMap(SessionPresentation.title(from:))
+            return session
         }
     }
 
-    private static func scanCodex(home: URL, previous: [String: HistoricalSession]) -> [HistoricalSession] {
+    private static func scanCodex(
+        home: URL,
+        previous: [String: HistoricalSession],
+        metadata: [String: NativeMetadata]
+    ) -> [HistoricalSession] {
         let root = home.appendingPathComponent(".codex/sessions")
         return files(below: root) { $0.lastPathComponent.hasPrefix("rollout-") && $0.pathExtension == "jsonl" }
             .compactMap { url in
-                cachedOrParse(url, previous: previous) { modified in
+                guard var session = cachedOrParse(url, previous: previous, parse: { modified in
                     guard let meta = JSONL.first(url),
                           string(meta["type"]) == "session_meta",
                           let payload = meta["payload"] as? [String: Any] else { return nil }
@@ -362,7 +390,15 @@ enum SessionHistoryScanner {
                         summary: clean(assistant.isEmpty ? user : assistant), lastActivity: modified,
                         transcriptPath: url.path, transcriptModifiedAt: modified, resumable: true
                     )
+                }) else { return nil }
+                if let native = metadata[session.id] {
+                    session.title = native.title ?? session.title
+                    session.summary = native.summary ?? session.summary
                 }
+                if session.title == nil {
+                    session.title = firstCodexPrompt(url).flatMap(SessionPresentation.title(from:))
+                }
+                return session
             }
     }
 
@@ -371,11 +407,13 @@ enum SessionHistoryScanner {
         return files(below: root) { $0.lastPathComponent == "metadata.json" }.compactMap { metadataURL in
             let sessionDir = metadataURL.deletingLastPathComponent()
             guard UUID(uuidString: sessionDir.lastPathComponent) != nil else { return nil }
+            guard let data = try? Data(contentsOf: metadataURL),
+                  let metadata = try? JSONSerialization.jsonObject(with: data) as? [String: Any] else { return nil }
+            let nativeTitle = compact(string(metadata["name"]))
+            let nativeSummary = compact(string(metadata["description"]))
             let eventsURL = sessionDir.appendingPathComponent("events.jsonl")
             let sourceURL = FileManager.default.fileExists(atPath: eventsURL.path) ? eventsURL : metadataURL
-            return cachedOrParse(sourceURL, previous: previous) { modified in
-                guard let data = try? Data(contentsOf: metadataURL),
-                      let metadata = try? JSONSerialization.jsonObject(with: data) as? [String: Any] else { return nil }
+            guard var session = cachedOrParse(sourceURL, previous: previous, parse: { modified in
                 let id = string(metadata["session_id"]) ?? sessionDir.lastPathComponent
                 let cwd = string(metadata["working_dir"]) ?? ""
                 var task = "", answer = ""
@@ -393,8 +431,115 @@ enum SessionHistoryScanner {
                     summary: clean(answer.isEmpty ? task : answer), lastActivity: modified,
                     transcriptPath: sourceURL.path, transcriptModifiedAt: modified, resumable: true
                 )
+            }) else { return nil }
+            session.title = nativeTitle ?? session.title
+                ?? firstAmplifierPrompt(eventsURL).flatMap(SessionPresentation.title(from:))
+            session.summary = nativeSummary ?? session.summary
+            return session
+        }
+    }
+
+    private static func claudeSessionMetadata(home: URL) -> [String: NativeMetadata] {
+        let root = home.appendingPathComponent(".claude/projects")
+        var result: [String: NativeMetadata] = [:]
+        for url in files(below: root, matching: { $0.lastPathComponent == "sessions-index.json" }) {
+            guard let data = try? Data(contentsOf: url),
+                  let object = try? JSONSerialization.jsonObject(with: data) as? [String: Any],
+                  let entries = object["entries"] as? [[String: Any]] else { continue }
+            for entry in entries {
+                guard let id = string(entry["sessionId"]), !id.isEmpty else { continue }
+                let title = compact(string(entry["summary"]))
+                let fallback = compact(string(entry["firstPrompt"]))
+                result[id] = NativeMetadata(title: title ?? fallback, summary: nil)
             }
         }
+        return result
+    }
+
+    private static func firstClaudePrompt(_ url: URL) -> String? {
+        for record in JSONL.prefix(url) where string(record["type"]) == "user" {
+            let message = record["message"] as? [String: Any]
+            let text = contentText(message?["content"] ?? record["prompt"])
+            if !text.isEmpty { return text }
+        }
+        return nil
+    }
+
+    private static func firstCodexPrompt(_ url: URL) -> String? {
+        for record in JSONL.prefix(url) {
+            guard let payload = record["payload"] as? [String: Any] else { continue }
+            let type = string(payload["type"])
+            if type == "user_message", let text = compact(string(payload["message"])) { return text }
+            if type == "message", string(payload["role"]) == "user" {
+                let text = contentText(payload["content"])
+                if !text.isEmpty { return text }
+            }
+        }
+        return nil
+    }
+
+    private static func firstAmplifierPrompt(_ url: URL) -> String? {
+        for record in JSONL.prefix(url) where string(record["event"]) == "prompt:submit" {
+            let data = record["data"] as? [String: Any]
+            if let prompt = compact(string(data?["prompt"])) { return prompt }
+        }
+        return nil
+    }
+
+    /// Codex has already done the naming work for its own thread picker. Reading
+    /// that local SQLite index gives Perch the same title and preview without an
+    /// API key, network request, or second model invocation.
+    private static func codexSessionMetadata(home: URL) -> [String: NativeMetadata] {
+        let root = home.appendingPathComponent(".codex")
+        let databases = (try? FileManager.default.contentsOfDirectory(
+            at: root,
+            includingPropertiesForKeys: [.contentModificationDateKey],
+            options: [.skipsHiddenFiles]
+        ))?.filter { $0.lastPathComponent.hasPrefix("state_") && $0.pathExtension == "sqlite" }
+            .sorted { modificationDate($0) < modificationDate($1) } ?? []
+
+        var result: [String: NativeMetadata] = [:]
+        for url in databases {
+            var database: OpaquePointer?
+            let flags = SQLITE_OPEN_READONLY | SQLITE_OPEN_NOMUTEX
+            guard sqlite3_open_v2(url.path, &database, flags, nil) == SQLITE_OK,
+                  let database else {
+                if database != nil { sqlite3_close(database) }
+                continue
+            }
+            defer { sqlite3_close(database) }
+
+            let current = """
+                SELECT id,
+                       COALESCE(NULLIF(name, ''), NULLIF(title, '')),
+                       COALESCE(NULLIF(preview, ''), NULLIF(first_user_message, ''))
+                FROM threads
+                """
+            let legacy = """
+                SELECT id,
+                       NULLIF(title, ''),
+                       COALESCE(NULLIF(preview, ''), NULLIF(first_user_message, ''))
+                FROM threads
+                """
+            var statement: OpaquePointer?
+            if sqlite3_prepare_v2(database, current, -1, &statement, nil) != SQLITE_OK {
+                sqlite3_finalize(statement)
+                statement = nil
+                guard sqlite3_prepare_v2(database, legacy, -1, &statement, nil) == SQLITE_OK else {
+                    sqlite3_finalize(statement)
+                    continue
+                }
+            }
+            defer { sqlite3_finalize(statement) }
+            while sqlite3_step(statement) == SQLITE_ROW {
+                guard let id = sqliteString(statement, column: 0), !id.isEmpty else { continue }
+                result[id] = NativeMetadata(
+                    title: compact(sqliteString(statement, column: 1)),
+                    summary: compact(sqliteString(statement, column: 2))
+                )
+            }
+        }
+        return result
     }
 
     private static func cachedOrParse(
@@ -428,6 +573,23 @@ enum SessionHistoryScanner {
             .split(whereSeparator: \Character.isWhitespace).joined(separator: " ")
         if oneLine.isEmpty { return "Saved session" }
         return String(oneLine.prefix(180))
+    }
+
+    private static func compact(_ text: String?) -> String? {
+        guard let text else { return nil }
+        let oneLine = text.split(whereSeparator: \Character.isWhitespace).joined(separator: " ")
+        guard !oneLine.isEmpty else { return nil }
+        return String(oneLine.prefix(180))
+    }
+
+    private static func modificationDate(_ url: URL) -> Date {
+        (try? url.resourceValues(forKeys: [.contentModificationDateKey]))?.contentModificationDate
+            ?? .distantPast
+    }
+
+    private static func sqliteString(_ statement: OpaquePointer?, column: Int32) -> String? {
+        guard let bytes = sqlite3_column_text(statement, column) else { return nil }
+        return String(cString: bytes)
     }
 
     private static func string(_ value: Any?) -> String? { value as? String }
@@ -473,6 +635,15 @@ private enum JSONL {
         guard let data = try? handle.readToEnd() else { return [] }
         var lines = data.split(separator: 10, omittingEmptySubsequences: true)
         if count < size, !lines.isEmpty { lines.removeFirst() }
+        return lines.compactMap { object(Data($0)) }
+    }
+
+    static func prefix(_ url: URL, bytes: Int = 256 * 1024) -> [[String: Any]] {
+        guard let handle = try? FileHandle(forReadingFrom: url) else { return [] }
+        defer { try? handle.close() }
+        guard let data = try? handle.read(upToCount: bytes), !data.isEmpty else { return [] }
+        var lines = data.split(separator: 10, omittingEmptySubsequences: true)
+        if data.count == bytes, data.last != 10, !lines.isEmpty { lines.removeLast() }
         return lines.compactMap { object(Data($0)) }
     }
 

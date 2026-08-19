@@ -24,7 +24,7 @@ Safe to build before visual sign-off:
 - truthful ASE event ingestion and stable slot identity;
 - terminal focusing and explicit failure results;
 - human-readable summaries and semantic display states;
-- persisted one-word aliases, without choosing their final editor UI;
+- persisted short session titles, without choosing their final editor UI;
 - the existing native eye behavior and geometry checks.
 
 These pieces expose small interfaces that the eventual unified surface can use.

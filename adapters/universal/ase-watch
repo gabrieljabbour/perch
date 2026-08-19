@@ -190,14 +190,22 @@ def decode_project_dir(name):
     return "/" + name[1:].replace("-", "/")
 
 
+def working_heartbeat_due(obs, previous, at=None):
+    """True only when fresh transcript activity warrants refreshing ASE."""
+    at = time.time() if at is None else at
+    return bool(previous and obs.event == "working"
+                and obs.mtime > previous.get("mtime", 0)
+                and at - previous.get("last", 0) >= 15)
+
+
 class Obs:
     """One observation: everything needed to build an ASE event."""
 
     __slots__ = ("session", "agent", "project", "cwd", "event", "summary",
-                 "priority", "parent", "mtime", "handle")
+                 "priority", "kind", "parent", "mtime", "handle")
 
     def __init__(self, session, agent, event, summary, project="", cwd="",
-                 priority="low", parent=None, mtime=0.0):
+                 priority="low", kind=None, parent=None, mtime=0.0):
         self.session = session
         self.agent = agent
         self.event = event
@@ -205,6 +213,7 @@ class Obs:
         self.project = project
         self.cwd = cwd
         self.priority = priority
+        self.kind = kind
         self.parent = parent
         self.mtime = mtime
         self.handle = None
@@ -212,7 +221,7 @@ class Obs:
     def fingerprint(self):
         """What counts as 'changed' and therefore worth re-emitting."""
         handle = json.dumps(self.handle, sort_keys=True) if self.handle else ""
-        return (self.event, self.summary, self.cwd, handle)
+        return (self.event, self.summary, self.cwd, self.priority, self.kind, handle)
 
 
 def normalize_tty(value):
@@ -360,6 +369,10 @@ class Amplifier(Harness):
         "session:end": "ended",
     }
 
+    def __init__(self):
+        super().__init__()
+        self._pending_questions = {}
+
     def discover(self):
         pat = os.path.expanduser("~/.amplifier/projects/*/sessions/*/events.jsonl")
         out = []
@@ -394,6 +407,12 @@ class Amplifier(Harness):
     def observe(self, path):
         session, cwd = self._meta(path)
         state, task, activity, response = None, "", "", ""
+        pending_questions = dict(self._pending_questions.get(path, {}))
+        attention_kind = None
+        if pending_questions:
+            activity = next(reversed(pending_questions.values()))
+            state = "needs_input"
+            attention_kind = "question"
         for rec in jsonl(read_tail(path)):
             data = rec.get("data") if isinstance(rec.get("data"), dict) else {}
             if rec.get("event") == "content_block:end":
@@ -401,15 +420,47 @@ class Amplifier(Harness):
                 if block.get("type") == "text" or data.get("block_type") == "text":
                     response = oneline(block.get("text")) or response
                 continue
-            mapped = self.MAP.get(rec.get("event"))
+            event_name = rec.get("event")
+            tool_name = data.get("tool_name")
+            tool_call_id = str(data.get("tool_call_id") or "")
+            if event_name in ("prompt:submit", "orchestrator:steering_injected"):
+                # A fresh human prompt or Amplifier's answer injection is the
+                # positive acknowledgement for any deferred question.
+                pending_questions.clear()
+                attention_kind = None
+                if event_name == "orchestrator:steering_injected":
+                    state = "working"
+            if event_name == "tool:pre" and tool_name == "question":
+                questions = (data.get("tool_input") or {}).get("questions", [])
+                first = questions[0] if isinstance(questions, list) and questions else {}
+                activity = oneline(first.get("question")) if isinstance(first, dict) else ""
+                pending_questions[tool_call_id] = activity or "needs your input"
+                state = "needs_input"
+                attention_kind = "question"
+                continue
+            if event_name == "tool:post" and tool_call_id in pending_questions:
+                result = data.get("result") if isinstance(data.get("result"), dict) else {}
+                output = str(result.get("output") or "")
+                if "deferred to the user" not in output.lower():
+                    pending_questions.pop(tool_call_id, None)
+                    if not pending_questions:
+                        state = "working"
+                        attention_kind = None
+                continue
+            mapped = self.MAP.get(event_name)
             if mapped is None:
+                continue
+            if pending_questions:
+                # Auto mode keeps working after posting a question. ASE has one
+                # state, so retain the actionable human need until an exact
+                # answer signal arrives instead of hiding it behind activity.
                 continue
             state = mapped
             if rec.get("event") in ("prompt:submit", "execution:start"):
                 candidate = oneline(data.get("prompt"))
                 if candidate:
                     task, activity, response = candidate, "", ""
-            elif rec.get("event") == "tool:pre":
+            elif event_name == "tool:pre":
                 tool = data.get("tool_name") or "tool"
                 ti = data.get("tool_input") if isinstance(data.get("tool_input"), dict) else {}
                 path_hint = ti.get("file_path") or ti.get("path") or ""
@@ -420,8 +471,11 @@ class Amplifier(Harness):
                     activity = delegated_task(ti) or oneline(f"Delegating to {agent_hint}")
         if state is None:
             return None
+        self._pending_questions[path] = pending_questions
         if state == "working":
             summary = task or activity or response or "working"
+        elif state == "needs_input":
+            summary = activity or task or "needs your input"
         elif state == "idle":
             summary = response or task or "turn complete, awaiting input"
         elif state == "ended":
@@ -430,7 +484,8 @@ class Amplifier(Harness):
             summary = task or activity or response or state
         return Obs(session=session, agent=self.agent, event=state,
                    summary=summary or state, project=os.path.basename(cwd.rstrip("/")),
-                   cwd=cwd, priority="low")
+                   cwd=cwd, priority="med" if state == "needs_input" else "low",
+                   kind=attention_kind)
 
 
 class Codex(Harness):
@@ -523,6 +578,7 @@ class Codex(Harness):
                 "summary": "",
                 "task": "",
                 "answer": "",
+                "pending_input": {},
             }
             self._stream_cache[path] = cached
             return lines, cached
@@ -551,9 +607,45 @@ class Codex(Harness):
         summary = cached["summary"]
         task = cached["task"]
         answer = cached["answer"]
+        pending_input = cached.setdefault("pending_input", {})
+        attention_kind = None
         for rec in jsonl(lines):
             p = rec.get("payload") if isinstance(rec.get("payload"), dict) else {}
             ptype = p.get("type")
+            call_id = str(p.get("call_id") or p.get("id") or "")
+            if ptype == "custom_tool_call" and p.get("name") == "exec":
+                source = p.get("input") if isinstance(p.get("input"), str) else ""
+                if re.search(r'["\']sandbox_permissions["\']\s*:\s*["\']require_escalated["\']', source):
+                    match = re.search(r'["\']justification["\']\s*:\s*("(?:\\.|[^"\\])*")', source)
+                    request = "needs your approval"
+                    if match:
+                        try:
+                            request = oneline(json.loads(match.group(1))) or request
+                        except Exception:
+                            pass
+                    pending_input[call_id] = ("confirm", request)
+                    state, summary, attention_kind = "needs_input", request, "confirm"
+                    continue
+            if ptype == "function_call" and p.get("name") == "request_user_input":
+                request = "needs your input"
+                try:
+                    arguments = json.loads(p.get("arguments") or "{}")
+                    questions = arguments.get("questions") or []
+                    if questions and isinstance(questions[0], dict):
+                        request = oneline(questions[0].get("question")) or request
+                except Exception:
+                    pass
+                pending_input[call_id] = ("question", request)
+                state, summary, attention_kind = "needs_input", request, "question"
+                continue
+            if ptype in ("custom_tool_call_output", "function_call_output") and call_id in pending_input:
+                pending_input.pop(call_id, None)
+                if pending_input:
+                    attention_kind, summary = pending_input[next(reversed(pending_input))]
+                    state = "needs_input"
+                else:
+                    state, summary, attention_kind = "working", task or summary or "working", None
+                continue
             if ptype == "item_completed":
                 item = p.get("item") if isinstance(p.get("item"), dict) else {}
                 if item.get("type") == "UserMessage":
@@ -582,7 +674,8 @@ class Codex(Harness):
                 summary = oneline(p.get("message") or p.get("command") or "needs your approval")
             elif mapped in ("failed", "blocked"):
                 summary = oneline(p.get("message") or mapped)
-        cached.update(state=state, summary=summary, task=task, answer=answer)
+        cached.update(state=state, summary=summary, task=task, answer=answer,
+                      pending_input=pending_input)
         if state is None:
             state, summary = "spawned", task or answer or "session started"
         elif state == "working":
@@ -590,9 +683,11 @@ class Codex(Harness):
         elif state == "idle" and not meaningful_summary(summary):
             summary = answer or task or summary
         priority = "high" if state == "needs_input" else "low"
+        if state == "needs_input" and pending_input:
+            attention_kind = pending_input[next(reversed(pending_input))][0]
         return Obs(session=session, agent=self.agent, event=state,
                    summary=summary or state, project=os.path.basename(cwd.rstrip("/")),
-                   cwd=cwd, priority=priority)
+                   cwd=cwd, priority=priority, kind=attention_kind)
 
 
 class ClaudeCode(Harness):
@@ -704,6 +799,8 @@ class Emitter:
             "artifact": None,
             "attention": {"priority": obs.priority, "expires": None},
         }
+        if obs.kind:
+            event["attention"]["kind"] = obs.kind
         if obs.handle:
             event["handle"] = obs.handle
         line = json.dumps(event) + "\n"
@@ -800,7 +897,12 @@ def cycle(harnesses, emitter, window, cap, verbose=False):
                         else oneline(obs.summary) if meaningful_summary(obs.summary)
                         else previous_task)
         fp = list(obs.fingerprint())
-        if prev and prev.get("fp") == fp:
+        # A working transcript that is still being appended is positive evidence
+        # of activity even if its human summary did not change. Refresh ASE at a
+        # calm 15s cadence so the UI does not falsely dim long-running work; an
+        # unchanged transcript still becomes visibly stale as before.
+        heartbeat = working_heartbeat_due(obs, prev)
+        if prev and prev.get("fp") == fp and not heartbeat:
             continue                          # nothing changed; stay quiet
         if not prev:
             if obs.event == "ended":
@@ -820,7 +922,8 @@ def cycle(harnesses, emitter, window, cap, verbose=False):
         if emitter.emit(obs):
             emitter.state[obs.session] = {"fp": fp, "agent": obs.agent,
                                           "last": time.time(),
-                                          "task": task_summary}
+                                          "task": task_summary,
+                                          "mtime": obs.mtime}
 
     # Retire: sessions we were tracking that have gone quiet past the window.
     for session in list(emitter.state.keys()):

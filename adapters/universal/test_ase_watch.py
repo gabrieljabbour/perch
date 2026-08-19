@@ -28,6 +28,14 @@ class SummaryExtractionTests(unittest.TestCase):
     def test_short_acknowledgement_is_not_used_as_a_task_summary(self):
         self.assertFalse(watcher.meaningful_summary("yes"))
 
+    def test_working_heartbeat_requires_new_transcript_activity(self):
+        observation = watcher.Obs("session", "codex", "working", "Fix status")
+        observation.mtime = 120
+        previous = {"mtime": 100, "last": 10}
+        self.assertTrue(watcher.working_heartbeat_due(observation, previous, at=30))
+        previous["mtime"] = 120
+        self.assertFalse(watcher.working_heartbeat_due(observation, previous, at=30))
+
     def test_amplifier_keeps_task_when_generic_tool_and_idle_events_follow(self):
         path = self.write_jsonl([
             {"event": "prompt:submit", "data": {"prompt": "Improve session summaries"}},
@@ -55,6 +63,55 @@ class SummaryExtractionTests(unittest.TestCase):
         observation = harness.observe(path)
         self.assertEqual(observation.summary, "implement the native overview")
 
+    def test_amplifier_question_is_needs_input_until_tool_returns(self):
+        records = [
+            {"event": "prompt:submit", "data": {"prompt": "Design the workspace"}},
+            {"event": "tool:pre", "data": {
+                "tool_name": "question",
+                "tool_call_id": "question-1",
+                "tool_input": {"questions": [{"question": "Which layout do you prefer?"}]},
+            }},
+        ]
+        path = self.write_jsonl(records)
+        harness = watcher.Amplifier()
+        harness._head_cache[path] = ("amp-session", "/tmp/project")
+
+        waiting = harness.observe(path)
+        self.assertEqual(waiting.event, "needs_input")
+        self.assertEqual(waiting.kind, "question")
+        self.assertEqual(waiting.summary, "Which layout do you prefer?")
+
+        with open(path, "a") as handle:
+            handle.write(json.dumps({
+                "event": "tool:post",
+                "data": {"tool_name": "question", "tool_call_id": "question-1"},
+            }) + "\n")
+        self.assertEqual(harness.observe(path).event, "working")
+
+    def test_amplifier_deferred_question_stays_actionable_until_next_prompt(self):
+        records = [
+            {"event": "prompt:submit", "data": {"prompt": "Design the workspace"}},
+            {"event": "tool:pre", "data": {
+                "tool_name": "question", "tool_call_id": "question-1",
+                "tool_input": {"questions": [{"question": "Which layout do you prefer?"}]},
+            }},
+            {"event": "tool:post", "data": {
+                "tool_name": "question", "tool_call_id": "question-1",
+                "result": {"output": "Questions deferred to the user; auto mode is continuing."},
+            }},
+            {"event": "execution:end", "data": {}},
+        ]
+        path = self.write_jsonl(records)
+        harness = watcher.Amplifier()
+        harness._head_cache[path] = ("amp-session", "/tmp/project")
+        self.assertEqual(harness.observe(path).event, "needs_input")
+
+        with open(path, "a") as handle:
+            handle.write(json.dumps({
+                "event": "prompt:submit", "data": {"prompt": "Use the compact layout"},
+            }) + "\n")
+        self.assertEqual(harness.observe(path).event, "working")
+
     def test_codex_prefers_final_answer_for_completed_turn(self):
         path = self.write_jsonl([
             {"type": "session_meta", "payload": {"id": "codex-session", "cwd": "/tmp/project"}},
@@ -66,6 +123,52 @@ class SummaryExtractionTests(unittest.TestCase):
         observation = watcher.Codex().observe(path)
         self.assertEqual(observation.event, "idle")
         self.assertEqual(observation.summary, "Implemented deterministic cleanup.")
+
+    def test_codex_escalated_tool_call_is_needs_approval_until_output(self):
+        records = [
+            {"type": "session_meta", "payload": {"id": "codex-session", "cwd": "/tmp/project"}},
+            {"payload": {"type": "user_message", "message": "Install the adapter"}},
+            {"payload": {"type": "task_started"}},
+            {"type": "response_item", "payload": {
+                "type": "custom_tool_call",
+                "name": "exec",
+                "call_id": "call-1",
+                "input": 'await tools.exec_command({"cmd":"install",'
+                         '"sandbox_permissions":"require_escalated",'
+                         '"justification":"Allow Perch to install the adapter?"})',
+            }},
+        ]
+        path = self.write_jsonl(records)
+        harness = watcher.Codex()
+
+        waiting = harness.observe(path)
+        self.assertEqual(waiting.event, "needs_input")
+        self.assertEqual(waiting.kind, "confirm")
+        self.assertEqual(waiting.summary, "Allow Perch to install the adapter?")
+
+        with open(path, "a") as handle:
+            handle.write(json.dumps({
+                "type": "response_item",
+                "payload": {"type": "custom_tool_call_output", "call_id": "call-1"},
+            }) + "\n")
+        resumed = harness.observe(path)
+        self.assertEqual(resumed.event, "working")
+
+    def test_codex_request_user_input_is_a_question_until_answered(self):
+        path = self.write_jsonl([
+            {"type": "session_meta", "payload": {"id": "codex-session", "cwd": "/tmp/project"}},
+            {"payload": {"type": "task_started"}},
+            {"type": "response_item", "payload": {
+                "type": "function_call",
+                "name": "request_user_input",
+                "call_id": "question-1",
+                "arguments": json.dumps({"questions": [{"question": "Which option should I use?"}]}),
+            }},
+        ])
+        observation = watcher.Codex().observe(path)
+        self.assertEqual(observation.event, "needs_input")
+        self.assertEqual(observation.kind, "question")
+        self.assertEqual(observation.summary, "Which option should I use?")
 
     def test_codex_recovers_and_retains_working_state_past_large_records(self):
         path = self.write_jsonl([

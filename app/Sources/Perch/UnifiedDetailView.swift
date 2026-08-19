@@ -7,6 +7,7 @@ import SwiftUI
 /// path for any session action.
 struct UnifiedDetailView: View {
     let slot: Slot
+    let nativeTitle: String?
     let now: Date
     let isRenaming: Bool
     let historicalClosed: Bool
@@ -160,13 +161,13 @@ struct UnifiedDetailView: View {
             VStack(alignment: .leading, spacing: 3) {
                 Text("Rename session")
                     .font(.system(size: 18, weight: .semibold))
-                Text("Use one memorable word")
+                Text("Use a short, memorable title")
                     .font(.system(size: 11))
                     .foregroundStyle(.secondary)
             }
 
             VStack(alignment: .leading, spacing: 6) {
-                Text("One-word label")
+                Text("Session title")
                     .font(.system(size: 10, weight: .medium))
                     .foregroundStyle(.secondary)
 
@@ -188,11 +189,11 @@ struct UnifiedDetailView: View {
                     }
 
                 HStack(alignment: .firstTextBaseline) {
-                    Text(renameError ?? "No spaces · 18 characters maximum")
+                    Text(renameError ?? "48 characters maximum")
                         .foregroundStyle(renameError == nil ? Color.secondary : Palette.vermillion)
                     Spacer(minLength: 6)
-                    Text("\(renameDraft.count)/18")
-                        .foregroundStyle(renameDraft.count > 18
+                    Text("\(renameDraft.count)/48")
+                        .foregroundStyle(renameDraft.count > 48
                             ? Palette.vermillion
                             : Color.white.opacity(0.35))
                         .monospacedDigit()
@@ -249,7 +250,7 @@ struct UnifiedDetailView: View {
 
     private var displayName: String {
         guard let file else { return projectName }
-        return prefs.alias(for: file) ?? projectName
+        return prefs.alias(for: file) ?? nativeTitle ?? projectName
     }
 
     private var agentName: String {
@@ -282,7 +283,7 @@ struct UnifiedDetailView: View {
     private var statusColor: Color {
         switch displayState {
         case .starting: return .purple
-        case .working(let stale): return .blue.opacity(stale ? 0.55 : 1)
+        case .working(let stale): return Palette.working.opacity(stale ? 0.65 : 1)
         case .ready: return .gray
         case .needsApproval: return Palette.confirm
         case .needsAnswer: return Palette.question
@@ -308,16 +309,15 @@ struct UnifiedDetailView: View {
 
     private var validationMessage: String? {
         let candidate = renameDraft.trimmingCharacters(in: .whitespacesAndNewlines)
-        if candidate.isEmpty { return "Enter one word." }
-        if candidate.contains(where: \Character.isWhitespace) { return "Use one word without spaces." }
-        if candidate.count > 18 { return "Use 18 characters or fewer." }
+        if candidate.isEmpty { return "Enter a title." }
+        if candidate.count > 48 { return "Use 48 characters or fewer." }
         return nil
     }
 
     private func saveRename() {
         guard validationMessage == nil,
               let alias = Prefs.validatedAlias(renameDraft) else {
-            renameError = validationMessage ?? "Enter a valid one-word name."
+            renameError = validationMessage ?? "Enter a valid title."
             return
         }
         guard onSaveRename(alias) else {

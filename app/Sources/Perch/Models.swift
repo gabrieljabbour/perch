@@ -141,6 +141,9 @@ enum ISODate {
 /// v2 palette: confirm sits in amber, questions push deeper, failures are
 /// vermillion — leaving red free and letting waiting-time carry escalation.
 enum Palette {
+    /// Electric system-adjacent blue: active work should read clearly against
+    /// Perch's near-black bezel instead of looking like a disabled control.
+    static let working    = Color(red: 0.08, green: 0.56, blue: 1.00)
     static let confirm    = Color(hue: 44/360, saturation: 0.70, brightness: 1.00) // ~#FFC94D
     static let question   = Color(hue: 35/360, saturation: 1.00, brightness: 1.00) // ~#FF9F0A
     static let vermillion = Color(hue: 14/360, saturation: 0.73, brightness: 0.89) // ~#E2603C
@@ -160,8 +163,10 @@ struct Slot: Identifiable {
     /// Live = has a registry file and hasn't ended.
     var isLive: Bool { file != nil && file?.event != .ended }
 
-    /// Claude Code hooks have no heartbeat: a `working` state older than 90s is stale.
-    /// Stale is shown dimmed — we never silently trust it.
+    /// A `working` state without fresh evidence for 90s is stale. Transcript
+    /// adapters refresh their ASE timestamp only while the transcript advances;
+    /// Claude's hooks refresh on lifecycle events. Stale is still visible, but
+    /// must not look as vivid as work with current evidence.
     var isStaleWorking: Bool {
         guard let f = file, f.event == .working, let t = ISODate.parse(f.ts) else { return false }
         return Date().timeIntervalSince(t) > 90

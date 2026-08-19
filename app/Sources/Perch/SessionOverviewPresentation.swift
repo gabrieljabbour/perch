@@ -5,6 +5,7 @@
 struct SessionOverviewRow: Identifiable {
     let slot: Slot
     let displayState: SessionDisplayState
+    let nativeTitle: String?
 
     var id: String { slot.id }
 }
@@ -27,7 +28,8 @@ enum SessionOverviewPresentation {
     static func sections(
         for slots: [Slot],
         pinnedIDs: Set<String> = [],
-        recentlyClosedIDs: Set<String> = []
+        recentlyClosedIDs: Set<String> = [],
+        nativeTitles: [String: String] = [:]
     ) -> [SessionOverviewSection] {
         var pinned: [SessionOverviewRow] = []
         var needsYou: [SessionOverviewRow] = []
@@ -43,7 +45,11 @@ enum SessionOverviewPresentation {
             guard slot.file != nil else { continue }
 
             let displayState = SessionPresentation.displayState(for: slot)
-            let row = SessionOverviewRow(slot: slot, displayState: displayState)
+            let row = SessionOverviewRow(
+                slot: slot,
+                displayState: displayState,
+                nativeTitle: nativeTitles[slot.id]
+            )
 
             if pinnedIDs.contains(slot.id) {
                 pinned.append(row)

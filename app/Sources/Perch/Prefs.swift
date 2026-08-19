@@ -73,10 +73,10 @@ final class Prefs: ObservableObject {
         return nil
     }
 
-    /// A short user name for a session. Like icons, aliases follow the stable
-    /// cwd -> project -> agent fallback chain rather than an ephemeral session id.
+    /// A short user name for a conversation. New aliases are session-specific;
+    /// the older cwd -> project -> agent chain remains as a migration fallback.
     func alias(for f: SessionFile) -> String? {
-        for key in Self.keys(for: f) {
+        for key in Self.aliasKeys(for: f) {
             if let alias = store.aliases[key] { return alias }
         }
         return nil
@@ -89,13 +89,13 @@ final class Prefs: ObservableObject {
         store.pinnedSessionIDs.contains(sessionID)
     }
 
-    /// Returns the canonical value accepted by the store. Surrounding whitespace is
-    /// harmless; whitespace inside the value would make it more than one word.
+    /// Returns the canonical short title accepted by the store. Whitespace is
+    /// collapsed so pasted or dictated names remain tidy and predictable.
     nonisolated static func validatedAlias(_ value: String) -> String? {
-        let candidate = value.trimmingCharacters(in: .whitespacesAndNewlines)
+        let candidate = value.split(whereSeparator: \Character.isWhitespace)
+            .joined(separator: " ")
         guard !candidate.isEmpty,
-              candidate.count <= 18,
-              !candidate.contains(where: \.isWhitespace) else { return nil }
+              candidate.count <= 48 else { return nil }
         return candidate
     }
 
@@ -111,6 +111,17 @@ final class Prefs: ObservableObject {
     /// Where a new choice lands: the most specific key available.
     static func primaryKey(for f: SessionFile) -> String? { keys(for: f).first }
 
+    /// Session identity comes first for titles so two chats in the same project
+    /// can have different names. Older project aliases still resolve after it.
+    static func aliasKeys(for f: SessionFile) -> [String] {
+        var out: [String] = []
+        if !f.session.isEmpty { out.append("session:" + f.session) }
+        out.append(contentsOf: keys(for: f))
+        return out
+    }
+
+    static func primaryAliasKey(for f: SessionFile) -> String? { aliasKeys(for: f).first }
+
     // MARK: Mutation
 
     func set(_ icon: Icon, for f: SessionFile) {
@@ -119,13 +130,13 @@ final class Prefs: ObservableObject {
         save()
     }
 
-    /// Persists a validated one-word alias at the most specific stable key.
+    /// Persists a validated short title at the most specific stable key.
     /// Returns false without changing preferences when the value or session has no
     /// valid identity, which lets a future editor keep invalid input on screen.
     @discardableResult
     func setAlias(_ value: String, for f: SessionFile) -> Bool {
         guard let alias = Self.validatedAlias(value),
-              let key = Self.primaryKey(for: f) else { return false }
+              let key = Self.primaryAliasKey(for: f) else { return false }
         store.aliases[key] = alias
         save()
         return true
@@ -141,7 +152,7 @@ final class Prefs: ObservableObject {
 
     /// Clears every matching alias fallback, mirroring icon clearing semantics.
     func clearAlias(for f: SessionFile) {
-        for key in Self.keys(for: f) { store.aliases.removeValue(forKey: key) }
+        for key in Self.aliasKeys(for: f) { store.aliases.removeValue(forKey: key) }
         save()
     }
 
