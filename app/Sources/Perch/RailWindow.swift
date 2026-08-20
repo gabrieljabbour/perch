@@ -264,7 +264,6 @@ struct RailView: View {
     /// Tiles are a MAP. The signal rows beside them are a QUEUE (priority-ordered).
     /// The map is what keeps the display honest; the queue answers "what next".
     private var strip: some View {
-        let queuedIDs = Set(store.attentionQueue.map(\.id))
         let leaning = store.attentionQueue.first?.id
         return VStack(spacing: RailWindow.eyeGap) {
             EyesView(eyes: eyes)
@@ -280,7 +279,6 @@ struct RailView: View {
                     TileView(
                         slot: slot,
                         now: store.now,
-                        queued: queuedIDs.contains(slot.id),
                         pinned: record.pinned,
                         onTap: {
                             interaction.select(slot.id)

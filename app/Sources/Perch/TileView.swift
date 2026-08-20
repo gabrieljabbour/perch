@@ -8,7 +8,6 @@ import SwiftUI
 struct TileView: View {
     let slot: Slot
     let now: Date            // store heartbeat — drives the waiting arc
-    let queued: Bool         // in the attention queue right now (not snoozed/dismissed/low)
     let pinned: Bool
     let onTap: () -> Void
     let consumeEmphasis: () -> Void
@@ -75,45 +74,27 @@ struct TileView: View {
         ZStack {
             RoundedRectangle(cornerRadius: 6)
                 .fill(Self.color(for: f, now: now))
-            if f.event == .needsInput {
-                // The waiting rim: fills 2min → 10min, then stops (the escalation has
-                // a ceiling; it never keeps growing, speeds up, or goes red).
-                //
-                // It runs along the tile's OWN edge and STAYS INSIDE THE 24pt
-                // FOOTPRINT. Two owner reports came out of getting this wrong: as a
-                // 29pt circle in the fill colour it read as "the cube is bigger and
-                // rounder than its neighbours", and once given contrast it read as
-                // "a weird circle around the cube". Both were the same bug — an
-                // indicator drawn outside the thing it describes. A needs_input tile
-                // must occupy exactly the same 24pt as every other tile, or the rail
-                // stops being a column of equals and starts shouting.
-                let wait = waitSeconds(f)
-                let progress = queued && wait > 120 ? min((wait - 120) / 480, 1.0) : 0
-                if progress > 0 {
-                    // Faint full-lap track, so a partly-filled rim reads as progress
-                    // rather than as a broken border.
-                    RoundedRectangle(cornerRadius: 6)
-                        .inset(by: 0.75)
-                        .stroke(Color.white.opacity(0.18), lineWidth: 1.5)
-                    RoundedRectangle(cornerRadius: 6)
-                        .inset(by: 0.75)
-                        .trim(from: 0, to: progress)
-                        .stroke(Color.white.opacity(0.85),
-                                style: StrokeStyle(lineWidth: 1.5, lineCap: .round))
-                }
-            }
-            // IDENTITY STAYS PUT. The centre of the cube always answers "which
-            // session is this" at full size — the agent mark, or the user's own icon
-            // if they set one. Shrinking Clawd to a 7pt pip and centring a question
-            // mark meant the tile changed identity at exactly the moment you looked
-            // at it (owner report, 2026-08-19).
+            // NO RING, NO RIM, NO BORDER on a needs_input tile. Owner feedback over
+            // three rounds (2026-08-19): as a 29pt circle in the fill colour it read
+            // as "the cube is bigger"; given contrast it read as "a weird circle
+            // around the cube"; inset to the tile's own edge it read as "a white
+            // border around it". A cube that wants you is a cube, the same 24pt as
+            // every other cube, and the colour says the rest.
             //
-            // DESIGN-V2's rule is that colour never carries meaning alone — glyph and
-            // hue pair. That rule says a state glyph must be PRESENT, not that it must
-            // own the centre, so for needs_input / blocked / failed it becomes a
-            // badge in the corner: still a glyph, still paired with the hue, and it
-            // keeps its own contrast via a dark backing disc rather than competing
-            // with the mark behind it.
+            // The waiting escalation (DESIGN-V2: 2min → 10min, with a ceiling) has no
+            // visual representation as a result. If it comes back it should be carried
+            // by the tile's OWN fill deepening over time, not by anything drawn around
+            // or on top of it.
+            // IDENTITY STAYS PUT. The centre always answers "which session is this"
+            // at full size — the agent mark, or the user's own icon. Shrinking Clawd
+            // to a 7pt pip and centring a question mark changed the tile's identity at
+            // exactly the moment you looked at it.
+            //
+            // needs_input carries NO state glyph: the colour is the signal. That is a
+            // deliberate exception to DESIGN-V2's "colour never carries meaning alone",
+            // and it costs a colour-blind reader the amber/green distinction — which is
+            // why blocked and failed KEEP their corner badge. Those mean something
+            // broke, and vermillion on its own does not say so.
             let custom = prefs.icon(for: f)
             let stateBadged = [.needsInput, .blocked, .failed].contains(f.event)
             if let custom {
@@ -121,7 +102,7 @@ struct TileView: View {
             } else {
                 AgentMarkView(agent: f.agent, size: 13)
             }
-            if stateBadged {
+            if stateBadged, f.event != .needsInput {
                 ZStack {
                     Circle()
                         .fill(Color.black.opacity(0.55))
@@ -151,11 +132,6 @@ struct TileView: View {
         } else if let emoji = icon.emoji, !emoji.isEmpty {
             Text(emoji).font(.system(size: size))
         }
-    }
-
-    private func waitSeconds(_ f: SessionFile) -> TimeInterval {
-        guard let t = ISODate.parse(f.ts) else { return 0 }
-        return max(0, now.timeIntervalSince(t))
     }
 
     static func needsColor(_ f: SessionFile) -> Color {
