@@ -72,12 +72,15 @@ struct WelcomeView: View {
         VStack(alignment: .leading, spacing: 8) {
             title(WelcomeCopy.title1)
             body(WelcomeCopy.sub1)
+            // The legend's dot IS the colour it describes, in the exact palette the
+            // cube is painted with (Palette.legend, shared with TileView). A neutral
+            // dot made the reader match a colour word to a colour they had to
+            // remember; the swatch makes the sentence self-evidently about the thing
+            // sitting on their bezel.
             VStack(alignment: .leading, spacing: 2) {
-                BodyText(WelcomeCopy.line1)
-                BodyText(WelcomeCopy.line2)
-                BodyText(WelcomeCopy.line3)
-                BodyText(WelcomeCopy.line4)
-                BodyText(WelcomeCopy.line5)
+                ForEach(WelcomeCopy.legend, id: \.text) { entry in
+                    BodyText(entry.text, dot: Palette.legend(for: entry.state))
+                }
             }
             .padding(.top, 1)
             body(WelcomeCopy.arrival1)
@@ -119,11 +122,15 @@ struct WelcomeView: View {
             .font(.system(size: bodyFont))
     }
 
-    private func BodyText(_ text: String) -> some View {
+    /// A legend line: a colour swatch and the sentence it explains. `dot` defaults
+    /// to the neutral bullet used everywhere else on this surface.
+    private func BodyText(_ text: String, dot: Color? = nil) -> some View {
         HStack(alignment: .firstTextBaseline, spacing: 6) {
             Circle()
-                .fill(bodyColor.opacity(0.4))
-                .frame(width: 5, height: 5)
+                .fill(dot ?? bodyColor.opacity(0.4))
+                // A swatch has to be big enough to read AS a colour; the neutral
+                // bullet stays 5pt so the other pages are untouched.
+                .frame(width: dot == nil ? 5 : 7, height: dot == nil ? 5 : 7)
                 .alignmentGuide(.firstTextBaseline) { d in d[.bottom] - 3 }
             body(text)
         }
@@ -156,6 +163,22 @@ enum WelcomeCopy {
     static let line3 = "Red means it's stuck, or something failed."
     static let line4 = "Green means finished within the hour."
     static let line5 = "Gray means open and calm; faded gray means ended."
+
+    /// Each legend line paired with the state whose colour it describes, so the
+    /// swatch beside it is painted by `Palette.legend` rather than by a literal
+    /// colour typed into the view.
+    struct LegendEntry {
+        let state: SessionDisplayState
+        let text: String
+    }
+
+    static let legend: [LegendEntry] = [
+        .init(state: .working(stale: false), text: line1),
+        .init(state: .needsApproval, text: line2),
+        .init(state: .failed, text: line3),
+        .init(state: .done, text: line4),
+        .init(state: .ready, text: line5),
+    ]
     static let arrival1 = "Open a session in Claude Code, Codex, or Amplifier — its cube shows up here within seconds."
     static let bullet1 = "Click a cube or row for its card: what it's doing, its folder, and Open session to jump back to that exact terminal."
     static let bullet2 = "Pin keeps a cube at the top of the rail, framed in violet — no matter how old it gets. Click the card's pin again to unpin."

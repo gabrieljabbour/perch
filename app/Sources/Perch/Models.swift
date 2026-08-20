@@ -147,6 +147,28 @@ enum Palette {
     static let confirm    = Color(hue: 44/360, saturation: 0.70, brightness: 1.00) // ~#FFC94D
     static let question   = Color(hue: 35/360, saturation: 1.00, brightness: 1.00) // ~#FF9F0A
     static let vermillion = Color(hue: 14/360, saturation: 0.73, brightness: 0.89) // ~#E2603C
+    /// A completion inside the one-hour acknowledgement window.
+    static let done       = Color(red: 0.20, green: 0.75, blue: 0.40)
+    /// Ready/idle, and a completion older than the window.
+    static let calm       = Color.gray.opacity(0.55)
+    /// A closed conversation.
+    static let ended      = Color.gray.opacity(0.40)
+    static let spawned    = Color(red: 0.55, green: 0.45, blue: 0.95)
+
+    /// The greeting's colour legend reads from the same constants the cubes are
+    /// painted with (`TileView.color(for:)`), so a palette change can never leave
+    /// the tour teaching the wrong colours.
+    static func legend(for state: SessionDisplayState) -> Color {
+        switch state {
+        case .working:                    return working
+        case .needsApproval, .needsAnswer: return confirm
+        case .blocked, .failed:           return vermillion
+        case .done:                       return done
+        case .ready:                      return calm
+        case .starting:                   return spawned
+        case .ended:                      return ended
+        }
+    }
 }
 
 /// A rail slot: position is fixed for the session's lifetime.

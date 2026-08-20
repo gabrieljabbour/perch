@@ -141,16 +141,16 @@ struct TileView: View {
     static func color(for f: SessionFile, now: Date = Date()) -> Color {
         switch f.event {
         case .working:    return Palette.working
-        case .idle:       return Color.gray.opacity(0.55)
+        case .idle:       return Palette.calm
         case .needsInput: return needsColor(f)
         case .blocked:    return Palette.vermillion
         case .done:
             return SessionPresentation.isRecentCompletion(f, now: now)
-                ? Color(red: 0.20, green: 0.75, blue: 0.40)
-                : Color.gray.opacity(0.55)
+                ? Palette.done
+                : Palette.calm
         case .failed:     return Palette.vermillion
-        case .spawned:    return Color(red: 0.55, green: 0.45, blue: 0.95)
-        case .ended:      return Color.gray.opacity(0.40)
+        case .spawned:    return Palette.spawned
+        case .ended:      return Palette.ended
         }
     }
 

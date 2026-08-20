@@ -635,3 +635,16 @@ rest a single cube sitting 2pt left of the column reads as a misaligned cube, no
 a hover response, where 2pt is legible as motion. 178/178 checks, 66/66 tests, and
 photographed at rest with an amber cube in the fleet
 (`~/Desktop/perch-shots/lean-amber-after.png`): all four cube edges flush.
+
+## Legend swatches carry their own colour (2026-08-20, owner request)
+
+The greeting's five colour lines had neutral gray bullets, so the reader had to match
+a colour word to a colour they were being asked to remember. Each dot is now the
+state's actual cube colour, read from `Palette.legend(for:)` — the same constants
+`TileView.color(for:)` paints cubes with, so the tour cannot drift from the product.
+Swatches are 7pt (the neutral bullet on the other pages stays 5pt). Also lifted the
+remaining literal colours out of `TileView` into `Palette` (done/calm/ended/spawned).
+Guarded by `testLegendSwatchesMatchTheCubeColours`, which compares each swatch to the
+colour `TileView` returns for that event and fails if two lines share a swatch. 67/67
+tests, 177/177 checks, greeting re-photographed (`sizing-welcome-legend.png`);
+envelope unchanged at 399pt.

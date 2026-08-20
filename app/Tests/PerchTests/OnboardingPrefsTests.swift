@@ -120,6 +120,35 @@ final class OnboardingPrefsTests: XCTestCase {
     // assert against the SCREEN the greeting has to survive on — not against a
     // constant that can be edited until the test passes.
 
+    /// The legend teaches the colours, so each swatch must BE the colour the cube is
+    /// painted with — same `Palette` entry, not a lookalike typed into the view — and
+    /// no two lines may share a swatch or the legend teaches nothing.
+    @MainActor
+    func testLegendSwatchesMatchTheCubeColours() {
+        XCTAssertEqual(WelcomeCopy.legend.count, 5)
+        let swatches = WelcomeCopy.legend.map { Palette.legend(for: $0.state) }
+        XCTAssertEqual(Set(swatches.map { $0.description }).count, swatches.count,
+                       "two legend lines share a swatch")
+
+        func cubeColour(_ event: SessionEvent, kind: AttentionKind? = nil) -> Color {
+            var file = SessionFile(session: "s", event: event)
+            file.ts = ISODate.now()
+            if let kind { file.attention = Attention(priority: .high, kind: kind) }
+            return TileView.color(for: file)
+        }
+        XCTAssertEqual(swatches[0].description, cubeColour(.working).description,
+                       "blue line must be the working cube's blue")
+        XCTAssertEqual(swatches[1].description,
+                       cubeColour(.needsInput, kind: .confirm).description,
+                       "amber line must be the needs-you cube's amber")
+        XCTAssertEqual(swatches[2].description, cubeColour(.failed).description,
+                       "red line must be the failed cube's vermillion")
+        XCTAssertEqual(swatches[3].description, cubeColour(.done).description,
+                       "green line must be the recently-done cube's green")
+        XCTAssertEqual(swatches[4].description, cubeColour(.idle).description,
+                       "gray line must be the calm cube's gray")
+    }
+
     @MainActor
     func testGreetingIsMeasuredAtTheWidthTheIslandActuallyGives() {
         let column = SurfaceMeasure.unifiedContentWidth
