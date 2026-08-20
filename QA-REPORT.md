@@ -479,3 +479,148 @@ surface: text renders within a ~310pt island with clear space at the bottom —
 no more truncation (was ~218pt content in a 228pt shell). 58/58 tests; the
 greeting sizing commits are 443a512 + f952e75. Console re-locked mid-verification;
 perch-check rerun queued for next unlock.
+
+---
+
+# SECTION 11 — Adaptive sizing (2026-08-20, branch fix/adaptive-sizing)
+
+Owner report: "on my friend's computer things were getting clipped and not fitting
+properly", plus the right question — is the sizing model itself wrong, or does it
+need small changes? Diagnosis first, then a scoped redesign. Three findings, all
+reproduced on this machine before a line was changed.
+
+## Finding 1 — a session card was sized by the FLEET, not by its content (shipped bug)
+
+`UnifiedDetailView`'s envelope was `panelHeight(slotCount:)` — the height of the
+OVERVIEW for the current rail. Measured with the real view:
+
+| live cubes | envelope | card needs | result |
+|---|---|---|---|
+| 1 | 174pt | 222-252pt | clipped 48-78pt |
+| 2 | 216pt | 222-252pt | clipped 6-36pt |
+| 3+ | 258pt+ | 222-252pt | fits |
+
+So a new user with one or two sessions opened a card and lost the bottom rows,
+including **Open session**. It reproduced here too — the developer's rail simply
+always had enough cubes to hide it. This is the friend's report.
+
+## Finding 2 — the fit gate measured the copy UNWRAPPED
+
+`testWelcomeViewFitsTheWelcomeEnvelope` called `NSHostingView.fittingSize` with no
+width constraint, so SwiftUI laid the greeting out at its ideal single-line width:
+804pt wide, 242pt tall. The island gives it 258pt, where the pages need
+362/354/379pt. The gate under-reported by ~50% and therefore agreed with
+`welcomeHeight` = 212, 228, 320 and 460 in turn — every one of which truncated on
+screen. That is the whole "grow the constant by eye" loop from the morning of
+2026-08-20, with a green test signing off each round.
+
+## Finding 3 — every surface was confined to the bottom half of the screen
+
+`anchorTop` centres the COLLAPSED rail and all growth went downward, while the
+panel was clamped to the screen and the island inside it was not. Room below the
+anchor is ~`visibleHeight/2`, so (visibleFrame with menu bar and bottom Dock
+removed):
+
+```
+                          welcome (460)   See all (640)
+16in MBP, dock                 ok         clips  59pt
+14in MBP, dock             clips  8pt     clips 127pt
+13in MBA, dock             clips 21pt     clips 140pt
+13in MBA scaled 1280x800   clips 32pt     clips 212pt
+1080p external (the rail)  clips  0pt     clips  35-72pt
+3440x1440 ultrawide            ok            ok
+```
+
+See All was broken on every laptop, including this one. `IslandLayoutTests` already
+contained `testKnownGap_tallSurfacesOverhangShortScreens`, which ASSERTED the bug.
+
+## Verdict on the owner's question
+
+The engine is sound; one rule at its centre was wrong. Keep: the static panel and
+its single coordinate space, the top-right corner as the layout's fixed point, the
+monotonic hover zone, one relayout funnel, arithmetic isolated in `Geometry.swift`.
+Those are scar tissue and they hold.
+
+The defect was over-applying invariant 4 ("height depends only on the fleet, never
+on selection or content"). Correct for the HOVER overview — the cursor holding it
+open is inside its own rect, and any other input closes the 4Hz flicker loop.
+Wrong everywhere else: it forced every clicked surface to be a hand-tuned constant
+and left the card sized by an unrelated variable.
+
+## What changed
+
+- `IslandSurface` (overview | detail | library | welcome) with `isExplicit`, so the
+  two sizing rules are named and separated instead of implied.
+- `SurfaceMeasure`: renders the real view at the real column width (258pt) and
+  returns an island height. The greeting is measured as the TALLEST page so paging
+  cannot resize it mid-read; cards are measured per card and cached by everything
+  they render (not by the clock).
+- `IslandLayout` gained `preferredHeight` (content, screen-independent),
+  `roomBelowAnchor`, `surfaceTop`, `maxSurfaceHeight`, `isHeightLimitedByScreen`;
+  `expandedHeight = min(preferred, maxSurface)`. The island is now capped and the
+  PANEL follows it — the reverse of before, where the window cropped real content.
+- Explicit surfaces may RISE above the collapsed anchor by exactly their overflow,
+  bounded by the top of the visible frame. Hover keeps the fixed anchor, so the
+  flicker loop stays dead and `hoverZone` stays monotonic (it unions the collapsed
+  rect).
+- `SurfaceScroll` wraps the card and the greeting (the overview and library already
+  scrolled), so a screen too short to hold a surface costs a scroll, never a button.
+- `IslandGeometryModel`: one resolved height, written by `relayout()`, read by
+  `RailView`. The view used to recompute it from the same constants — harmless while
+  height was pure fleet arithmetic, a guaranteed disagreement once content drives it.
+- The queue-clear 1.08 stretch no longer applies to explicit surfaces: on a 640pt
+  See All it bulged 51pt past the panel edge and was sliced (caught by the new
+  optical check, not by reasoning). It is also the wrong gesture on a list somebody
+  is reading. The probe's overflow metric follows the same rule.
+- `welcomeHeight` / new `detailHeight` are documented as FALLBACKS ONLY, with the
+  212->460 history recorded next to them.
+- Greeting copy: page 1 rendered a drawn bullet AND a literal "•" on all five colour
+  lines. Visible in the first screenshot of the run; literals removed.
+- `PERCH_SURFACE=card|seeall` opens a click-only surface at launch (scenario mode
+  only) so the checker can photograph it — see below.
+
+## Why these two surfaces were the ones that broke
+
+Synthetic clicks (`CGEventPost`) are dropped unless the driving process holds
+Accessibility trust — measured during this session: 0 panel events reached the app.
+`CGWarpMouseCursorPosition` needs no trust. So hover was always machine-verifiable
+and the card and See All never were, which is exactly where the bugs lived. The new
+env knob removes that blind spot permanently.
+
+## Verification
+
+- 66/66 Swift tests (was 58). New: `SurfaceFitTests` (cards never clipped at any
+  fleet size on five real displays, the old envelope would still have clipped, a
+  card grows when it gains an action message, See All capped honestly),
+  `IslandLayoutTests` containment across 11 displays x 21 fleet sizes x 7
+  surface/content combinations, explicit-surfaces-may-rise, See-All-fits-everywhere,
+  and the rewritten greeting gate (measured at 258pt, asserted against a 13in MBA
+  rather than against a constant). `testKnownGap_...` deleted — it can no longer be
+  true.
+- 21/21 adapter tests unchanged.
+- 177/177 `perch-check` (was 158). New scenarios: `seeall`, `card-1`, `card-5`, and
+  `card-fleet`, asserting flush, no-clip, island-inside-visibleFrame,
+  panel-contains-island, settled stability, and card height identical at 1 and 5
+  cubes.
+- Photographed on the real app (`~/Desktop/perch-shots/sizing-*.png`), cursor parked
+  away, 1728x1117 laptop with a left Dock (visibleFrame 1691x1084):
+  - `sizing-card-1session.png` / `sizing-card-3sessions.png`: 312x242 in BOTH cases —
+    content-sized, and the full card visible (back, title, path, status, Open
+    session, Snooze, Dismiss). The old code gave this card 174pt at one cube.
+  - `sizing-seeall.png`: 520x640 at y=8..648 inside a 0..1084 screen — fits whole,
+    where it used to hang below the bottom edge.
+  - `sizing-welcome-fixed.png`: 312x399 (measured, down from the guessed 460 — 61pt
+    of dead space removed), all copy and the Next button inside the silhouette,
+    single bullets.
+
+## Still open after this round
+
+- The COLLAPSED rail is still uncapped: a fleet taller than the screen clips the
+  cube column (~35+ slots; the emitter caps at 12). Unchanged by this work and still
+  wants the product decision from Section 8 — cap rail N and push overflow into See
+  all.
+- The card and See All were photographed on one display only. The arithmetic is
+  asserted headlessly across 11 synthetic displays, but nobody has yet seen a 13in
+  MacBook Air with a Dock, which is where the friend's report came from.
+- BUG-VIS-1 (island reads detached ~140-180ms mid-expansion) untouched: it still
+  wants the sub-frame sampling probe before anyone edits the animation path.

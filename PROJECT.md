@@ -220,18 +220,42 @@ The following rules came from real regressions:
 2. The right edge stays flush with the bezel. The panel is static and the island
    animates inside its reserved slack; hover must never resize the panel itself.
 3. The island is top-right anchored and currently expands left/down without clipping.
-4. The hover overview's `panelHeight()` depends only on stable fleet/rail count,
-   never hover, status lens, queue count, selection, or a transient row. Explicit
-   See All navigation is the sole taller-surface exception (`libraryHeight`).
-5. The hover zone is the union of collapsed geometry and the live panel frame, so
+4. **Hover-owned height depends only on the fleet. Explicit surfaces are sized by
+   their own measured content.** The hover overview's `panelHeight()` reads stable
+   fleet/rail count and nothing else — not hover, status lens, queue count,
+   selection, or a transient row — because the cursor holding that surface open is
+   inside its own rect, and any other input closes a feedback loop (the 4Hz
+   flicker). A surface the user CLICKED into — a session card, See All, the
+   greeting — has no such loop, so its height comes from `SurfaceMeasure` rendering
+   the real view at the real column width, and `IslandSurface.isExplicit` is the
+   line between the two rules.
+
+   This was one rule until 2026-08-20, and over-applying it is what shipped the
+   sizing bugs: every explicit surface became a hand-tuned constant, and the
+   session card borrowed `panelHeight(slotCount:)` — the OVERVIEW's height for the
+   current fleet — so a 242pt card got 174pt of envelope next to one cube and lost
+   its buttons. Do not re-generalise it to "height may never depend on content".
+
+5. **No surface may exceed the screen; it scrolls instead.** `expandedHeight` is
+   `min(preferredHeight, maxSurfaceHeight)`, and every surface is wrapped in
+   `SurfaceScroll`. The island — not just the panel — must sit entirely inside
+   `visibleFrame`. Clamping the window while letting the island hang out of it is
+   what cropped 22-212pt off See All depending on the display.
+
+6. **An explicit surface may rise above the collapsed anchor; hover may not.**
+   `anchorTop` centres the collapsed rail, so downward-only growth can use barely
+   half the screen — which is why 640pt of See All never fit on a laptop.
+   `surfaceTop` lets a clicked surface rise by exactly its overflow, bounded by the
+   top of the visible frame. The hover overview keeps the fixed anchor.
+7. The hover zone is the union of collapsed geometry and the live panel frame, so
    expanding cannot move the surface out from under the cursor.
-6. Use one coordinate space per calculation (`visibleFrame`; account for Cocoa's
+8. Use one coordinate space per calculation (`visibleFrame`; account for Cocoa's
    y-up coordinates).
-7. Active slot identity and order remain stable. Gaps and cleanup must not cause
+9. Active slot identity and order remain stable. Gaps and cleanup must not cause
    live sessions to jump.
-8. Overview rows and cubes share the exact order and 30 pt pitch.
-9. Hover is polled at 15 Hz. Do not replace it casually with SwiftUI `.onHover`.
-10. Only `EyesView` observes `EyeModel`. Re-observing the 15 Hz eye model in
+10. Overview rows and cubes share the exact order and 30 pt pitch.
+11. Hover is polled at 15 Hz. Do not replace it casually with SwiftUI `.onHover`.
+12. Only `EyesView` observes `EyeModel`. Re-observing the 15 Hz eye model in
     `RailView` invalidates the whole scroll surface and makes scrolling rough.
 
 Never “verify” a layout change only by reading the code. Run the geometry checks
@@ -277,15 +301,24 @@ cd prototype && npm run build
 git diff --check
 ```
 
-At baseline the last full verification was:
+At the last full verification (2026-08-20, adaptive sizing):
 
-- 26 native Swift tests passed;
+- 66 native Swift tests passed;
 - 21 adapter tests passed;
-- 153 deterministic geometry checks passed;
-- the app was installed and restarted successfully.
+- 177 deterministic geometry checks passed;
+- all four surfaces were photographed on the real app.
 
 Use `tools/perch-bezel` when the visual edge weld, clipping, or animation path
 changes. Add a regression check for every geometry bug fixed.
+
+**Photographing a click-only surface.** `PERCH_SURFACE=card|seeall` (honoured only
+alongside `PERCH_SCENARIO`) opens that surface at launch, the same way
+`PERCH_WELCOME=show` does for the greeting. This exists because synthetic
+`CGEventPost` clicks are silently dropped unless the driving process holds
+Accessibility trust, while `CGWarpMouseCursorPosition` needs no trust — so hover
+was always verifiable and the two click-only surfaces never were. Both of them
+shipped mis-sized. If a surface cannot be reached by a script, add a knob rather
+than trusting the arithmetic.
 
 ## 9. Runtime locations and machine-specific notes
 

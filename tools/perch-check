@@ -476,6 +476,115 @@ def welcome_scenario(res, verbose=False):
             proc.kill()
 
 
+def surface_scenario(res, name, spec, surface, verbose=False):
+    """A surface the user CLICKS into: the session card and See all.
+
+    These two were invisible to this checker until now, and that is not a
+    coincidence — they are the two surfaces a script cannot reach. Synthetic
+    CGEventPost clicks are dropped unless the driving process holds Accessibility
+    trust, while cursor warping needs no trust, so hover was verifiable and
+    click-only surfaces were not. Both of them mis-sized in the field: the card was
+    given the OVERVIEW's fleet-derived height (174pt of envelope for 242pt of card
+    at one cube) and See all hung 22-212pt below the screen depending on the display.
+    PERCH_SURFACE=card|seeall opens them at launch so this can watch.
+
+    Asserts the properties the unit suite cannot: that the DRAWN island is flush,
+    unclipped, entirely inside the visible frame, and holds itself open with the
+    cursor parked away.
+    """
+    kill_scenario_apps()
+    time.sleep(0.8)
+    if os.path.exists(PROBE):
+        os.unlink(PROBE)
+    open(PROBE, "w").close()
+
+    env = dict(os.environ, PERCH_SCENARIO=spec, PERCH_PROBE=PROBE, PERCH_PREFS=PREFS,
+               PERCH_SURFACE=surface)
+    proc = subprocess.Popen([BINARY], env=env,
+                            stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
+    try:
+        warp(*away_cursor_target())
+        time.sleep(3.0)          # the surface opens one hop after the rail fills
+
+        records = [r for r in read_probe(PROBE) if r["kind"] == "relayout"]
+        if not records:
+            res.check(name, "launched", False, "no probe records — app failed to lay out")
+            return None
+        c = records[-1]
+        screen = screen_key(c)
+
+        res.check(name, "opened", c["expanded"],
+                  "surface %s open with the cursor away: expanded=%s"
+                  % (surface, c["expanded"]))
+        res.check(name, "flush", abs(c["edgeGap"]) < 0.5,
+                  "island edgeGap=%.1fpt (want 0)" % c["edgeGap"])
+        worst = max(c["overflow"].items(), key=lambda kv: kv[1])
+        res.check(name, "no-clip", worst[1] <= 0.5,
+                  "worst edge %s=%+.1fpt (>0 means sliced)" % (worst[0], worst[1]))
+
+        # The regression that motivated all of this: the island itself — not the
+        # panel — must sit entirely inside the visible frame. The old code clamped
+        # the window and let the island hang out of it, so the window cropped real
+        # content.
+        isl, scr = c["islandRect"], c["screen"]
+        below = scr["y"] - isl["y"]
+        above = (isl["y"] + isl["h"]) - (scr["y"] + scr["h"])
+        res.check(name, "island-inside", below <= 0.5 and above <= 0.5,
+                  "island y=%.0f..%.0f screen y=%.0f..%.0f (below=%+.1f above=%+.1f)"
+                  % (isl["y"], isl["y"] + isl["h"], scr["y"], scr["y"] + scr["h"],
+                     below, above))
+        res.check(name, "panel-contains",
+                  c["panel"]["y"] <= isl["y"] + 0.5 and
+                  c["panel"]["y"] + c["panel"]["h"] >= isl["y"] + isl["h"] - 0.5,
+                  "panel y=%.0f..%.0f island y=%.0f..%.0f"
+                  % (c["panel"]["y"], c["panel"]["y"] + c["panel"]["h"],
+                     isl["y"], isl["y"] + isl["h"]))
+
+        # Count frames only from AFTER the surface is open. Unlike the greeting,
+        # these surfaces open a beat after launch, so a window that spans the
+        # collapsed->open transition legitimately holds three frames and counting
+        # from launch would report the opening itself as instability.
+        mark = len(read_probe(PROBE))
+        time.sleep(1.0)
+        settled = [r for r in same_screen(read_probe(PROBE)[mark:], screen)
+                   if r["kind"] == "relayout"]
+        frames = set((round(r["panel"]["x"]), round(r["panel"]["y"]),
+                      round(r["panel"]["w"]), round(r["panel"]["h"]))
+                     for r in settled)
+        res.check(name, "stable", len(frames) <= 1,
+                  "%d distinct frames after the surface settled" % len(frames))
+
+        if verbose:
+            for r in read_probe(PROBE):
+                print("    " + json.dumps(r, sort_keys=True))
+        return round(c["islandRect"]["h"], 1)
+    finally:
+        proc.terminate()
+        try:
+            proc.wait(timeout=3)
+        except Exception:
+            proc.kill()
+
+
+def card_height_ignores_fleet(res):
+    """A card's height is its CONTENT's height, on a rail of 1 or of 5.
+
+    The shipped bug in one line: the card borrowed `panelHeight(slotCount:)`, so the
+    same card was 174pt tall next to one cube and 258pt next to three. Same session,
+    same copy, different height — and at the small end the buttons were gone.
+    """
+    name = "card-fleet"
+    small = surface_scenario(res, "card-1", "needs_input", "card")
+    big = surface_scenario(res, "card-5", "needs_input,working,idle,working,working",
+                           "card")
+    if small is None or big is None:
+        res.check(name, "measured", False, "one of the two runs produced no layout")
+        return
+    res.check(name, "content-sized", abs(small - big) < 0.5,
+              "card is %.0fpt with 1 cube and %.0fpt with 5 — must be identical"
+              % (small, big))
+
+
 def icon_noop(res):
     """Same scenario, with and without a custom icon: identical island geometry.
 
@@ -541,6 +650,9 @@ def main():
             run_scenario(name, spec, res, verbose=args.verbose, keep=args.keep)
         if not args.scenario:
             welcome_scenario(res, verbose=args.verbose)
+            surface_scenario(res, "seeall", "needs_input,working,idle", "seeall",
+                             verbose=args.verbose)
+            card_height_ignores_fleet(res)
             icon_noop(res)
         code = res.report()
         if code:

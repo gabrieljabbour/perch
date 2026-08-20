@@ -163,6 +163,23 @@ struct EyesView: View {
 
 // MARK: - Rail view (collapsed tiles <-> expanded hover state)
 
+/// The resolved island size, published by `relayout()` and read by `RailView`.
+///
+/// ONE NUMBER, ONE OWNER. The view used to recompute island height itself from the
+/// same constants the panel used — which worked only as long as height was a pure
+/// function of the fleet. Now that an explicit surface is sized by its measured
+/// content and clamped by the display, "the same formula in two places" would mean
+/// two answers: a card laid out at 300pt inside a window sized for 222pt. The panel
+/// resolves the layout; the view is told the result.
+@MainActor
+final class IslandGeometryModel: ObservableObject {
+    /// Island height for the CURRENT surface, already clamped to the screen.
+    @Published var expandedHeight: CGFloat = IslandMetrics.detailHeight
+    /// True when the screen forced the surface shorter than its content wants, so
+    /// the surface should show its scroll affordance.
+    @Published var scrolls: Bool = false
+}
+
 struct RailView: View {
     @ObservedObject var store: SessionStore
     @ObservedObject var history: SessionHistoryStore
@@ -171,6 +188,7 @@ struct RailView: View {
     // invalidating the overview/library and interrupting scroll momentum.
     let eyes: EyeModel
     @ObservedObject var interaction: PerchInteractionCoordinator
+    @ObservedObject var geometry: IslandGeometryModel
     let onOpen: (Slot) -> Void
     let onResume: (HistoricalSession) -> Void
 
@@ -186,13 +204,12 @@ struct RailView: View {
         let islandW = libraryMode ? RailWindow.libraryWidth
             : (expanded ? RailWindow.expandedWidth : RailWindow.collapsedWidth)
         let records = railRecords
-        let welcome = interaction.state == .welcome
-        let islandH = welcome ? RailWindow.welcomeHeight
-            : libraryMode ? RailWindow.libraryHeight : RailWindow.panelHeight(
-            slotCount: records.count,
-            signalCount: store.attentionQueue.count,
-            expanded: expanded
-        )
+        // Expanded height comes from the panel's resolved layout (see
+        // IslandGeometryModel); collapsed height is pure fleet arithmetic and stays
+        // local so the rail can draw before the first relayout.
+        let islandH = expanded
+            ? geometry.expandedHeight
+            : RailWindow.collapsedHeight(slotCount: records.count)
 
         // The island is sized here but the PANEL is sized by relayout() from the
         // same panelHeight() — and host.sizingOptions = [] stops this view from
@@ -235,7 +252,12 @@ struct RailView: View {
         //
         // Stretch DOWNWARD from the pinned top: an upward stretch needs headroom
         // above the island, and headroom above makes the anchor depend on height.
-        .scaleEffect(y: stretchY, anchor: .top)
+        // Only the rail and its hover overview stretch. An explicit surface is sized
+        // to its content and may already be using the full height the screen has, so
+        // a 1.08 stretch there has nowhere to go but off the panel — a 640pt See All
+        // bulged 51pt past the window edge and got sliced. It is also the wrong
+        // gesture: a celebration should not shove the list somebody is reading.
+        .scaleEffect(y: surfaceIsExplicit ? 1.0 : stretchY, anchor: .top)
         // Pin the TOP-RIGHT corner inside a panel whose size never changes on hover.
         // Both together are what keep the right edge welded: a fixed corner in a
         // fixed coordinate space. Either alone is not enough — with the panel
@@ -317,7 +339,9 @@ struct RailView: View {
             case let .pinnedDetail(id), let .rename(id),
                  let .libraryDetail(id), let .libraryRename(id):
                 if let record = allRecords.first(where: { $0.id == id }) {
-                    detail(record)
+                    // Sized to the card's measured content; scrolls only if the
+                    // display could not give it that much (SurfaceScroll).
+                    SurfaceScroll { detail(record) }
                 } else { overview(pinned: true) }
             case .library:
                 SessionLibraryView(
@@ -330,7 +354,7 @@ struct RailView: View {
             case .pinnedOverview:
                 overview(pinned: true)
             case .welcome:
-                WelcomeView(onDismiss: collapse)
+                SurfaceScroll { WelcomeView(onDismiss: collapse) }
             case .collapsed, .transientOverview:
                 overview(pinned: false)
             }
@@ -338,14 +362,11 @@ struct RailView: View {
         .padding(.vertical, RailWindow.padV)
         .padding(.leading, RailWindow.padH + 4)
         .padding(.trailing, RailWindow.railStripW + RailWindow.railGutter)
+        // The SAME resolved height the panel used. Recomputing it here is what let
+        // the two disagree; see IslandGeometryModel.
         .frame(
             width: libraryMode ? RailWindow.libraryWidth : RailWindow.expandedWidth,
-            height: interaction.state == .welcome ? RailWindow.welcomeHeight
-                : libraryMode ? RailWindow.libraryHeight : RailWindow.panelHeight(
-                slotCount: railRecords.count,
-                signalCount: store.attentionQueue.count,
-                expanded: true
-            ),
+            height: geometry.expandedHeight,
             alignment: .top
         )
     }
@@ -436,6 +457,16 @@ struct RailView: View {
         }
     }
 
+    /// A surface the user clicked into (card, See All, greeting) rather than hovered.
+    /// Mirrors `RailWindow.currentSurface`; both read the same coordinator state.
+    private var surfaceIsExplicit: Bool {
+        switch interaction.state {
+        case .collapsed, .transientOverview, .pinnedOverview: return false
+        case .pinnedDetail, .rename, .library, .libraryDetail, .libraryRename, .welcome:
+            return true
+        }
+    }
+
     private func collapse() {
         interaction.collapse()
         syncExpansion()
@@ -522,6 +553,8 @@ final class RailWindow {
     private var cancellables = Set<AnyCancellable>()
     let eyes = EyeModel()
     let interaction = PerchInteractionCoordinator()
+    /// The resolved island size. relayout() writes it; RailView reads it.
+    let geometry = IslandGeometryModel()
 
     private var hoverTimer: Timer?
     private var collapseAt: Date?
@@ -582,6 +615,7 @@ final class RailWindow {
             history: history,
             eyes: eyes,
             interaction: interaction,
+            geometry: geometry,
             onOpen: { [weak self] slot in self?.open(slot) },
             onResume: { [weak self] session in self?.resume(session) }
         ))
@@ -724,7 +758,44 @@ final class RailWindow {
             }
         }
         maybeShowWelcome()
+        maybeOpenSurfaceForVerification()
         relayout()
+    }
+
+    /// PERCH_SURFACE=card|seeall opens that surface on launch, for the optical
+    /// checker — the same kind of knob as PERCH_WELCOME=show.
+    ///
+    /// It exists because a card and See All are reached only by CLICKING, and a
+    /// script cannot click: synthetic `CGEventPost` clicks are dropped unless the
+    /// driving process holds Accessibility trust, so the two surfaces most likely to
+    /// mis-size were also the two nothing could photograph. That is precisely how
+    /// the card-clipped-at-one-cube bug survived. Cursor warping needs no trust, so
+    /// hover was always verifiable and hover was always the part that worked.
+    ///
+    /// Only ever honoured alongside PERCH_SCENARIO, so it cannot alter a real
+    /// session's rail.
+    private func maybeOpenSurfaceForVerification() {
+        let env = ProcessInfo.processInfo.environment
+        guard env["PERCH_SCENARIO"] != nil, let want = env["PERCH_SURFACE"] else { return }
+        // The rail is empty during init — history merges the scenario's slots on a
+        // later tick — so a card cannot be selected yet. One hop, then open.
+        Task { @MainActor [weak self] in
+            try? await Task.sleep(nanoseconds: 1_200_000_000)
+            guard let self, let store = self.store else { return }
+            switch want {
+            case "card":
+                guard let first = self.history.railRecords(liveSlots: store.slots,
+                                                          now: store.now).first
+                else { return }
+                self.interaction.select(first.id)
+            case "seeall":
+                self.interaction.pin()
+                self.interaction.showLibrary()
+            default:
+                break
+            }
+            self.syncExpansion()
+        }
     }
 
     /// The one-shot first-run greeting. Not gated on slot count: the registry
@@ -856,7 +927,11 @@ final class RailWindow {
             "hoverZone": ["x": hoverZone.minX, "y": hoverZone.minY,
                           "w": hoverZone.width, "h": hoverZone.height],
             "overflow": overflow(islandWidth: islandW, islandHeight: islandH,
-                                 panel: f.size, stretch: 1.08),
+                                 panel: f.size,
+                                 // Same rule the view uses: explicit surfaces do not
+                                 // celebrate, so measuring them at 1.08 would report
+                                 // a clip that cannot happen.
+                                 stretch: currentSurface.isExplicit ? 1.0 : 1.08),
             "hoveredSlotID": store.hoveredSlotID ?? NSNull(),
             "pinned": store.islandPinned,
             "tileColumn": ["x": islandRect.maxX - RailWindow.railStripW,
@@ -1002,6 +1077,15 @@ final class RailWindow {
         // is identical in both states.
         let layout = currentLayout(screen: screen)
         let frame = layout.panelFrame
+        // Tell the view the resolved height BEFORE the frame work, so the island and
+        // its window are sized from one number in one pass. Guarded on change: this
+        // is @Published and relayout() runs on every slots/history tick.
+        if geometry.expandedHeight != layout.expandedHeight {
+            geometry.expandedHeight = layout.expandedHeight
+        }
+        if geometry.scrolls != layout.isHeightLimitedByScreen {
+            geometry.scrolls = layout.isHeightLimitedByScreen
+        }
         // The DRAWN island, per state — not the panel. The panel carries up to
         // 236pt of transparent slack, so asserting on it would hide a drifting
         // island entirely.
@@ -1138,15 +1222,59 @@ final class RailWindow {
         return false
     }
 
-    /// The live inputs to the pure layout — the pinned screen, the fleet, and which
-    /// surface is showing. Everything past this point is arithmetic, which is the
-    /// whole reason it lives in Geometry.swift instead of here.
+    /// Which surface the navigation state is showing. Rename is a mode of the card,
+    /// not a surface of its own, so it sizes like one.
+    private var currentSurface: IslandSurface {
+        switch interaction.state {
+        case .welcome: return .welcome
+        case .library: return .library
+        case .pinnedDetail, .rename, .libraryDetail, .libraryRename: return .detail
+        case .collapsed, .transientOverview, .pinnedOverview: return .overview
+        }
+    }
+
+    /// How tall the CURRENT surface's content really is, measured at the width the
+    /// island gives it. nil for surfaces whose height is not content-driven (the
+    /// hover overview stays fleet-only, and the library's list is unbounded).
+    private func currentContentHeight() -> CGFloat? {
+        switch interaction.state {
+        case .welcome:
+            return SurfaceMeasure.welcomeIslandHeight()
+        case let .pinnedDetail(id), let .rename(id),
+             let .libraryDetail(id), let .libraryRename(id):
+            guard let store,
+                  let record = history.allRecords(liveSlots: store.slots)
+                      .first(where: { $0.id == id })
+            else { return nil }
+            let renaming: Bool
+            switch interaction.state {
+            case .rename, .libraryRename: renaming = true
+            default: renaming = false
+            }
+            return SurfaceMeasure.detailIslandHeight(.init(
+                slot: record.slot,
+                nativeTitle: record.history.title,
+                now: store.now,
+                isRenaming: renaming,
+                historicalClosed: !record.isLive,
+                resumable: record.isResumable,
+                pinnedSession: record.pinned,
+                actionMessage: store.focusMessage))
+        case .collapsed, .transientOverview, .pinnedOverview, .library:
+            return nil
+        }
+    }
+
+    /// The live inputs to the pure layout — the pinned screen, the fleet, which
+    /// surface is showing, and (for explicit surfaces) how tall its content measured.
+    /// Everything past this point is arithmetic, which is the whole reason it lives
+    /// in Geometry.swift instead of here.
     private func currentLayout(screen: NSScreen? = nil) -> IslandLayout {
         IslandLayout(visible: (screen ?? pinnedScreen).visibleFrame,
                      slotCount: railRecords.count,
                      signalCount: store?.attentionQueue.count ?? 0,
-                     isLibrary: isLibrarySurface,
-                     isWelcome: interaction.state == .welcome)
+                     surface: currentSurface,
+                     contentHeight: currentContentHeight())
     }
 
     private var currentExpandedWidth: CGFloat { currentLayout().expandedWidth }

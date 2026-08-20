@@ -107,18 +107,56 @@ final class OnboardingPrefsTests: XCTestCase {
         XCTAssertEqual(WelcomeCopy.next, "Next")
     }
 
-    // MARK: Fit — renders every page in an NSHostingView and asserts the natural
-    // height stays inside the greeting's welcome envelope. A copy or layout change
-    // that outgrows it fails here, loudly, instead of truncating on a user's screen.
+    // MARK: Fit
+    //
+    // The version of this test that shipped measured `NSHostingView.fittingSize` on
+    // an UNCONSTRAINED view — SwiftUI answered with the ideal single-line width
+    // (804pt) and a height of 242pt, while the island gives the greeting 258pt and
+    // the copy really needs 379pt. So the gate reported "fits" at welcomeHeight 212,
+    // 228 and 320, every one of which truncated on screen. A measurement at the
+    // wrong width is worse than no measurement: it launders a guess as a fact.
+    //
+    // The rule now: measure through `SurfaceMeasure`, which constrains the width, and
+    // assert against the SCREEN the greeting has to survive on — not against a
+    // constant that can be edited until the test passes.
+
     @MainActor
-    func testWelcomeViewFitsTheWelcomeEnvelope() {
+    func testGreetingIsMeasuredAtTheWidthTheIslandActuallyGives() {
+        let column = SurfaceMeasure.unifiedContentWidth
+        XCTAssertEqual(column, 258, accuracy: 0.01,
+                       "the unified content column changed; re-derive the measurement")
         for page in 0..<WelcomeCopy.pageCount {
-            let host = NSHostingView(rootView: WelcomeView(onDismiss: {}, startPage: page))
-            let fit = host.fittingSize
-            XCTAssertLessThanOrEqual(fit.height,
-                IslandMetrics.welcomeHeight - RailWindow.padV * 2,
-                "greeting page \(page) must never outgrow the welcome envelope " +
-                "(got \(fit.height)pt)")
+            let constrained = SurfaceMeasure.islandHeight(
+                of: WelcomeView(onDismiss: {}, startPage: page), width: column)
+            let unconstrained = NSHostingView(
+                rootView: WelcomeView(onDismiss: {}, startPage: page)).fittingSize.height
+            XCTAssertGreaterThan(constrained, unconstrained,
+                "page \(page): wrapping at \(column)pt must cost height. If these are "
+                + "equal the measurement has stopped constraining the width, which is "
+                + "exactly the bug this test exists for.")
+            XCTAssertLessThanOrEqual(constrained, SurfaceMeasure.welcomeIslandHeight(),
+                "the envelope must be the tallest page, so paging cannot resize it")
+        }
+    }
+
+    /// The greeting is the first thing a new user sees, frequently on the smallest
+    /// Mac there is. It must fit whole — no scrolling on a first run — on every
+    /// display Perch supports.
+    @MainActor
+    func testGreetingFitsWholeOnTheSmallestSupportedDisplay() {
+        let needed = SurfaceMeasure.welcomeIslandHeight()
+        // 13in MacBook Air at its default scaled resolution, menu bar and Dock
+        // removed: the least vertical room a supported Mac has.
+        let smallest = CGRect(x: 0, y: 74, width: 1470, height: 845)
+        for n in 0...3 {
+            let l = IslandLayout(visible: smallest, slotCount: n,
+                                 surface: .welcome, contentHeight: needed)
+            XCTAssertFalse(l.isHeightLimitedByScreen,
+                "the greeting (\(needed)pt) must fit a 13in MacBook Air whole; it has "
+                + "\(l.maxSurfaceHeight)pt. Trim the copy or split a page — do not "
+                + "raise a constant.")
+            XCTAssertGreaterThanOrEqual(l.expandedRect.minY, smallest.minY - 0.01,
+                                        "greeting hangs off the bottom (n=\(n))")
         }
     }
 }

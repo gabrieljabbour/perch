@@ -27,12 +27,26 @@ enum IslandMetrics {
     /// use more vertical space without making the quiet rail feel intrusive.
     static let libraryHeight: CGFloat = 640
 
-    /// The first-run greeting gets its own envelope, parallel to the library's: an
-    /// explicit, pinned surface may be taller than the hover overview, but never
-    /// grows past one fixed number either. Owner directive: calm, complete sentences
-    /// beat cramped fragments — the envelope is sized to fit the copy, not the other
-    /// way around (rendered fit test measures every page).
+    /// FALLBACK ONLY. The greeting's real height is measured from its own rendered
+    /// copy at the width the island gives it (`SurfaceMeasure.welcomeIslandHeight`)
+    /// and arrives as `IslandLayout.contentHeight`. This constant is what the layout
+    /// uses before that measurement exists — never a target to hand-tune.
+    ///
+    /// History worth keeping: this number was 212 -> 228 -> 320 -> 460 in one
+    /// morning because the fit test that was supposed to police it measured the
+    /// copy UNWRAPPED (804pt wide, 242pt tall) while the island gives it 258pt
+    /// (379pt tall). The gate agreed with every wrong value. Measure at the real
+    /// width or do not claim to measure.
     static let welcomeHeight: CGFloat = 460
+    /// FALLBACK ONLY, same contract as `welcomeHeight`: a session card's height is
+    /// its content's height. It used to be `panelHeight(slotCount:)` — the height
+    /// of the OVERVIEW for the current fleet — so a card in a 1-2 cube rail was
+    /// given 174-216pt for 222-252pt of content and lost its bottom rows. A card's
+    /// size has nothing to do with how many cubes are on the rail.
+    static let detailHeight: CGFloat = 300
+    /// No surface is allowed to collapse to nothing on a very short screen; below
+    /// this it scrolls instead (see `SurfaceScroll`).
+    static let minSurfaceHeight: CGFloat = 120
     static let railGutter: CGFloat = 8
 
     static let padV: CGFloat = 10
@@ -86,6 +100,29 @@ enum IslandMetrics {
     }
 }
 
+/// Which surface the island is showing, and — the part that matters for sizing —
+/// whether the user got there by MOVING THE CURSOR or by CLICKING.
+///
+/// That distinction is the whole reason sizing rules differ. Hover-owned height
+/// must depend only on the fleet: anything else (content, selection, the cursor)
+/// closes a feedback loop where expanding changes the trigger that caused the
+/// expansion, which is the 4Hz flicker in `panelHeight`'s note. A surface the user
+/// explicitly opened has no such loop — the cursor is not holding it open — so it
+/// may be sized by its own content and may use the screen above the anchor.
+enum IslandSurface: Equatable, Sendable {
+    /// Hover (transient) or its pinned twin: the aligned roster.
+    case overview
+    /// A pinned session card, including rename.
+    case detail
+    /// See all sessions.
+    case library
+    /// The first-run greeting.
+    case welcome
+
+    /// True when the user clicked to get here, so content may drive the height.
+    var isExplicit: Bool { self != .overview }
+}
+
 /// One resolved layout: every rect the island needs, for one screen and one fleet.
 ///
 /// Construct it with a screen's *visibleFrame* — ONE coordinate space for both
@@ -95,30 +132,90 @@ struct IslandLayout: Equatable {
     let visible: CGRect
     let slotCount: Int
     let signalCount: Int
-    /// See All swaps in a larger fixed surface than the hover overview.
-    let isLibrary: Bool
-    let isWelcome: Bool
+    let surface: IslandSurface
+    /// What the surface's content actually needs, in ISLAND height (content plus
+    /// `padV` top and bottom), measured by `SurfaceMeasure` at the width the island
+    /// really gives it. nil = not measured; the fallback constants are used.
+    ///
+    /// This is the one input that lets a card or the greeting be the size of its
+    /// own copy instead of a hand-tuned constant. It is only ever consulted for
+    /// explicit surfaces, so invariant 4 still holds where it was written to hold.
+    let contentHeight: CGFloat?
 
-    init(visible: CGRect, slotCount: Int, signalCount: Int = 0, isLibrary: Bool = false,
-         isWelcome: Bool = false) {
+    init(visible: CGRect, slotCount: Int, signalCount: Int = 0,
+         surface: IslandSurface = .overview, contentHeight: CGFloat? = nil) {
         self.visible = visible
         self.slotCount = slotCount
         self.signalCount = signalCount
-        self.isLibrary = isLibrary
-        self.isWelcome = isWelcome
+        self.surface = surface
+        self.contentHeight = contentHeight
     }
+
+    var isLibrary: Bool { surface == .library }
+    var isWelcome: Bool { surface == .welcome }
 
     var collapsedHeight: CGFloat { IslandMetrics.collapsedHeight(slotCount: slotCount) }
 
-    var expandedHeight: CGFloat {
-        // The greeting is an explicit, pinned navigation surface like the library:
-        // it owns one taller envelope, and hover can never grow/shrink it mid-read.
-        if isWelcome { return IslandMetrics.welcomeHeight }
-        return isLibrary
-            ? IslandMetrics.libraryHeight
-            : IslandMetrics.panelHeight(slotCount: slotCount, signalCount: signalCount,
-                                       expanded: true)
+    /// What the surface would like if the screen were infinite. Screen-independent
+    /// on purpose: `expandedHeight` is the only place the display gets a vote, so
+    /// "what the content needs" and "what fits" never get tangled together.
+    var preferredHeight: CGFloat {
+        switch surface {
+        case .overview:
+            // Unchanged: fleet count only. Hover owns this surface (invariant 4).
+            return IslandMetrics.panelHeight(slotCount: slotCount,
+                                             signalCount: signalCount, expanded: true)
+        case .detail:
+            return max(contentHeight ?? IslandMetrics.detailHeight,
+                       IslandMetrics.minSurfaceHeight)
+        case .welcome:
+            return max(contentHeight ?? IslandMetrics.welcomeHeight,
+                       IslandMetrics.minSurfaceHeight)
+        case .library:
+            // The library's list is unbounded and already scrolls, so its own
+            // content height is not a useful target — it asks for the approved
+            // browsing height and takes less only when the screen is short.
+            return min(contentHeight ?? IslandMetrics.libraryHeight,
+                       IslandMetrics.libraryHeight)
+        }
     }
+
+    /// Room from the collapsed anchor down to the bottom of the visible frame.
+    /// This — not the screen height — is what a downward-only surface can use, and
+    /// it is roughly HALF the screen, because `anchorTop` centres the collapsed
+    /// rail. That is why 640pt of See All never fit on a laptop.
+    var roomBelowAnchor: CGFloat {
+        anchorTop - visible.minY - IslandMetrics.bottomMargin
+    }
+
+    /// The island's top edge for the surface being shown.
+    ///
+    /// The collapsed anchor is the fixed point for HOVER: the overview grows
+    /// downward only, so expanding can never move the surface out from under the
+    /// cursor that is holding it open. An explicit surface is opened by a click, so
+    /// when it does not fit below the anchor it RISES instead of truncating —
+    /// bounded by the top of the visible frame. `hoverZone` still unions the
+    /// collapsed rect, so the trigger stays monotonic either way.
+    var surfaceTop: CGFloat {
+        guard surface.isExplicit else { return anchorTop }
+        let overflow = preferredHeight - roomBelowAnchor
+        guard overflow > 0 else { return anchorTop }
+        return min(anchorTop + overflow, visible.maxY - IslandMetrics.slackTop)
+    }
+
+    /// The tallest island this screen can show for this surface without any part of
+    /// it hanging below the visible frame. Every surface scrolls, so hitting this
+    /// cap costs the user a scroll — never a missing button.
+    var maxSurfaceHeight: CGFloat {
+        max(surfaceTop - visible.minY - IslandMetrics.bottomMargin,
+            IslandMetrics.minSurfaceHeight)
+    }
+
+    var expandedHeight: CGFloat { min(preferredHeight, maxSurfaceHeight) }
+
+    /// True when the screen, not the content, decided the height — i.e. the surface
+    /// is showing less than it wanted and the user will have to scroll.
+    var isHeightLimitedByScreen: Bool { preferredHeight > maxSurfaceHeight }
 
     var expandedWidth: CGFloat {
         isLibrary ? IslandMetrics.libraryWidth : IslandMetrics.expandedWidth
@@ -136,7 +233,8 @@ struct IslandLayout: Equatable {
     func islandRect(expanded: Bool) -> CGRect {
         let w = expanded ? expandedWidth : IslandMetrics.collapsedWidth
         let h = expanded ? expandedHeight : collapsedHeight
-        return CGRect(x: visible.maxX - w, y: anchorTop - h, width: w, height: h)
+        let top = expanded ? surfaceTop : anchorTop
+        return CGRect(x: visible.maxX - w, y: top - h, width: w, height: h)
     }
 
     var collapsedRect: CGRect { islandRect(expanded: false) }
@@ -146,13 +244,22 @@ struct IslandLayout: Equatable {
     /// expanded state, and only the island inside it animates. A resizing panel
     /// moved NSHostingView's coordinate space mid-animation, which read on screen
     /// as the island pulling off the bezel and snapping back.
+    /// The panel follows `surfaceTop`, not `anchorTop`, so a surface that rose to
+    /// use the upper screen is still inside its own window.
+    ///
+    /// The bottom clamp is now the SLACK's problem, not the island's: the island is
+    /// already capped at `maxSurfaceHeight`, so it always sits fully inside the
+    /// visible frame, and only the transparent stretch room below it can be cut off
+    /// on a short screen. Before, the island was uncapped and the PANEL was clamped,
+    /// which is backwards — the window then cropped real content (See All lost
+    /// 59-212pt depending on the display).
     var panelFrame: CGRect {
         let expandedH = expandedHeight
         let panelW = IslandMetrics.libraryWidth + IslandMetrics.slackLeft
         let panelH = expandedH + IslandMetrics.slackTop
             + IslandMetrics.slackBottom(islandHeight: expandedH)
-        let panelTop = anchorTop + IslandMetrics.slackTop
-        let panelY = max(panelTop - panelH, visible.minY + IslandMetrics.bottomMargin)
+        let panelTop = surfaceTop + IslandMetrics.slackTop
+        let panelY = max(panelTop - panelH, visible.minY)
         return CGRect(x: visible.maxX - panelW, y: panelY,
                       width: panelW, height: panelTop - panelY)
     }
