@@ -380,7 +380,8 @@ similar" warning), treat as HIGH.
   seconds. Consider a non-login probe (`zsh -c`+which, or PATH scan).
 - perch-check/perch-bezel create fixed-name /tmp files (L-ADP-6). Low severity;
   moved below the fold for this round.
-- LICENSE file: owner decision needed (nothing shipped without one).
+- LICENSE file: owner DEFERRED 2026-08-19 — no license chosen yet, so the repo
+  stays all-rights-reserved and cannot be made public until one is picked.
 - Collapsed rail beyond ~35 live slots clips (screen-height cap). Overview now
   scrolls; the rail cube column itself does not. Rare in practice (emitter caps at
   12), but worth a product decision: cap rail N and push overflow into See all.
