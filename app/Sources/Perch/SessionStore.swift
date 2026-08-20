@@ -174,7 +174,8 @@ final class SessionStore: ObservableObject {
     /// same id, newer event — is picked up again instead of being ignored forever.
     private var retired: [String: String] = [:]
 
-    private func scan() {
+    /// Internal so QA regression tests can drive scans deterministically.
+    func scan() {
         guard let names = try? FileManager.default.contentsOfDirectory(atPath: sessionsDir.path) else { return }
         var changed = false
         var seen = Set<String>()
@@ -487,7 +488,7 @@ final class SessionStore: ObservableObject {
             session: s.id,
             agent: "demo",
             project: s.project,
-            cwd: "/Users/GabrielJabbour/dev/\(s.project)",
+            cwd: "/Users/demo/dev/\(s.project)",
             ts: ts,
             event: event,
             summary: summaries[event] ?? "",

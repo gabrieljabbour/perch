@@ -281,7 +281,7 @@ final class SessionHistoryStore: ObservableObject {
         for sample in samples {
             let item = HistoricalSession(
                 id: sample.0, source: sample.1, project: sample.2,
-                cwd: "/Users/GabrielJabbour/dev/\(sample.2)", summary: sample.3,
+                cwd: "/Users/demo/dev/\(sample.2)", summary: sample.3,
                 lastActivity: now.addingTimeInterval(-sample.4), transcriptPath: sample.0,
                 transcriptModifiedAt: now.addingTimeInterval(-sample.4), resumable: sample.5
             )
