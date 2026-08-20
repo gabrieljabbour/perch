@@ -17,7 +17,7 @@ struct WelcomeView: View {
         _page = State(initialValue: startPage)
     }
 
-    private let bodyFont: CGFloat = 11
+    private let bodyFont: CGFloat = 12.5
     private let bodyColor = Color.white.opacity(0.78)
 
     var body: some View {
@@ -65,7 +65,7 @@ struct WelcomeView: View {
     }
 
     private var pageOne: some View {
-        VStack(alignment: .leading, spacing: 7) {
+        VStack(alignment: .leading, spacing: 8) {
             title(WelcomeCopy.title1)
             body(WelcomeCopy.sub1)
             VStack(alignment: .leading, spacing: 2) {
@@ -82,7 +82,7 @@ struct WelcomeView: View {
     }
 
     private var pageTwo: some View {
-        VStack(alignment: .leading, spacing: 7) {
+        VStack(alignment: .leading, spacing: 8) {
             title(WelcomeCopy.title2)
             ForEach(WelcomeCopy.verbs.indices, id: \.self) { i in
                 bullet(WelcomeCopy.verbs[i])
@@ -92,7 +92,7 @@ struct WelcomeView: View {
     }
 
     private var pageThree: some View {
-        VStack(alignment: .leading, spacing: 7) {
+        VStack(alignment: .leading, spacing: 8) {
             title(WelcomeCopy.title3)
             ForEach(WelcomeCopy.tidying.indices, id: \.self) { i in
                 bullet(WelcomeCopy.tidying[i])
@@ -106,7 +106,7 @@ struct WelcomeView: View {
 
     private func title(_ text: String) -> some View {
         Text(text)
-            .font(.system(size: 16, weight: .semibold))
+            .font(.system(size: 17, weight: .semibold))
             .foregroundStyle(Color.white.opacity(0.92))
     }
 

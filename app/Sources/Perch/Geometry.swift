@@ -32,7 +32,7 @@ enum IslandMetrics {
     /// grows past one fixed number either. Owner directive: calm, complete sentences
     /// beat cramped fragments — the envelope is sized to fit the copy, not the other
     /// way around (rendered fit test measures every page).
-    static let welcomeHeight: CGFloat = 228
+    static let welcomeHeight: CGFloat = 320
     static let railGutter: CGFloat = 8
 
     static let padV: CGFloat = 10
