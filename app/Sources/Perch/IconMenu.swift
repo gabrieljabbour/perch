@@ -69,7 +69,9 @@ enum SessionMenu {
 
         // A calm session can leave the rail by hand. Alive-but-calm sessions are not
         // aged off overnight anymore; the rail declutter verb belongs on the tile.
-        // Guarded to calm tiles only: hiding a needs_input tile would hide a debt.
+        // Offered on calm tiles only, and hiding is not muting: if the session later
+        // asks, blocks, or fails it returns to the rail (SessionHistoryStore
+        // .isRailEligible). Hiding a debt is the one thing this verb must not do.
         if !Prefs.shared.isPinned(sessionID: slot.id), [.idle, .done].contains(f.event) {
             menu.addItem(.separator())
             let hide = NSMenuItem(title: "Remove from rail",

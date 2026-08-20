@@ -27,7 +27,8 @@ final class Prefs: ObservableObject {
         var aliases: [String: String] = [:]
         var pinnedSessionIDs: Set<String> = []
         /// Sessions the user removed from the rail by hand ("Remove from rail").
-        /// They stay searchable in the library; an alive terminal revokes nothing.
+        /// They stay searchable in the library, and a later needs_input/blocked/failed
+        /// puts them back on the rail — see SessionHistoryStore.isRailEligible.
         var hiddenRailSessions: Set<String> = []
 
         private enum CodingKeys: String, CodingKey {

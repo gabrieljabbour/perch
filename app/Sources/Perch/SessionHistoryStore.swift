@@ -151,22 +151,40 @@ final class SessionHistoryStore: ObservableObject {
         return records.sorted { $0.lastUsed > $1.lastUsed }
     }
 
+    /// Events that may pull a session back onto the rail even after the user hid it.
+    /// Attention is a debt, and a debt outranks a declutter choice.
+    static let attentionEvents: Set<SessionEvent> = [.needsInput, .blocked, .failed]
+
+    /// Rail eligibility for one record. Pure and static so every rule below can be
+    /// exercised without a registry scan or the user’s real preference file.
+    static func isRailEligible(_ record: SessionRecord, hidden: Bool, now: Date) -> Bool {
+        let liveEvent = record.isLive ? record.liveSlot?.file?.event : nil
+        // “Remove from rail” declutters; it never mutes. A hidden session that later
+        // asks, blocks, or fails comes back — hiding a debt is the one thing this verb
+        // must not do. SessionMenu only OFFERS the verb on calm tiles, but a calm tile
+        // does not stay calm, so the guarantee has to be enforced here too.
+        if hidden {
+            guard let event = liveEvent else { return false }
+            return attentionEvents.contains(event)
+        }
+        if record.pinned { return true }
+        guard let event = liveEvent else { return false }
+        if event == .spawned || event == .working || attentionEvents.contains(event) { return true }
+        // Open terminal = honest life: a calm session whose terminal is still open
+        // stays on the rail as gray (idle/ready) — no age-off while it can still
+        // be returned to. Requires an honest handle.pid; handle-less calm sessions
+        // still age off at 24h (we cannot prove they are open).
+        if [.idle, .done].contains(event),
+           record.liveSlot?.file?.handle?.processAlive == true { return true }
+        return now.timeIntervalSince(record.lastUsed) < 24 * 3600
+    }
+
     /// Current attention plus explicit pins. Calm sessions age off the rail after
     /// one day; working/problems/asks remain until their truthful state changes.
     func railRecords(liveSlots: [Slot], now: Date = Date()) -> [SessionRecord] {
         let liveOrder = Dictionary(uniqueKeysWithValues: liveSlots.enumerated().map { ($0.element.id, $0.offset) })
         let eligible = allRecords(liveSlots: liveSlots).filter { record in
-            if Prefs.shared.isHiddenFromRail(record.id) { return false }
-            if record.pinned { return true }
-            guard record.isLive, let event = record.liveSlot?.file?.event else { return false }
-            if [.spawned, .working, .needsInput, .blocked, .failed].contains(event) { return true }
-            // Open terminal = honest life: a calm session whose terminal is still open
-            // stays on the rail as gray (idle/ready) — no age-off while it can still
-            // be returned to. Requires an honest handle.pid; handle-less calm sessions
-            // still age off at 24h (we cannot prove they are open).
-            if [.idle, .done].contains(event),
-               record.liveSlot?.file?.handle?.processAlive == true { return true }
-            return now.timeIntervalSince(record.lastUsed) < 24 * 3600
+            Self.isRailEligible(record, hidden: Prefs.shared.isHiddenFromRail(record.id), now: now)
         }
         // Cube order is identity: live slots keep their stable appended order and
         // never reorder (M-APP-8). Pinning affects VISIBILITY (a pinned session stays
