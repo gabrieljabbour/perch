@@ -328,6 +328,13 @@ fixing anything, settling the open product questions:
 - **M-APP-8 pin ordering:** transcript intent recovered — live rail order must be
   STABLE (pins affect visibility, not position). The float-to-top in railRecords
   was implementation drift. NOW FIXED (liveOrder-only sort).
+  **REVERSED 2026-08-19 by owner report:** the control is labelled "Pin to top" and
+  is expected to move the cube to the top, with the aligned overview row following
+  it. Pins now sort first in `railOrder`; unpinned cubes still keep their stable
+  appended order relative to each other. The transcript intent was wrong about what
+  the owner wanted, not about what the code did. Guarded by
+  `RailEligibilityTests.testPinnedRecordsSortToTheTop` and
+  `testUnpinnedCubesKeepTheirRelativeOrder`, so this cannot silently drift back.
 - **M-APP-7 overview scroll:** intent (a) — internal scrolling — per transcript; the
   ScrollView was lost in the aligned-overview refactor. NOW RE-ADDED, with
   scroll-offset-aware hover targeting (right-click/hover stay correct when the

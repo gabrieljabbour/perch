@@ -76,6 +76,43 @@ final class RailEligibilityTests: XCTestCase {
         XCTAssertTrue(eligible(record(event: .idle, lastActivity: Date()), hidden: false))
     }
 
+    // MARK: Pin ordering
+
+    /// "Pin to top" means the cube moves to the top, and everything keyed to that
+    /// cube moves with it: the rail column, the aligned overview rows, and hover
+    /// targeting all consume this one array. Reversal of the M-APP-8 disposition,
+    /// on the owner's report that the control did not do what it says.
+    func testPinnedRecordsSortToTheTop() {
+        let now = Date()
+        let ids = ["a", "b", "c", "d"]
+        let slots = ids.map { Slot(id: $0, file: SessionFile(session: $0, agent: "claude-code",
+                                                             project: "p", cwd: "/tmp",
+                                                             ts: ISODate.from(now), event: .working)) }
+        let records = ids.map { id in
+            record(event: .working, pinned: id == "c", id: id)
+        }
+        let order = SessionHistoryStore.railOrder(records, liveSlots: slots)
+        XCTAssertEqual(order.map(\.id), ["c", "a", "b", "d"],
+                       "the pinned cube leads; the rest keep their stable live order")
+    }
+
+    /// A pin lifts ONE cube out and leaves the rest where they were — it must not
+    /// reshuffle the fleet, or every other cube loses its spatial identity too.
+    func testUnpinnedCubesKeepTheirRelativeOrder() {
+        let now = Date()
+        let ids = ["a", "b", "c", "d", "e"]
+        let slots = ids.map { Slot(id: $0, file: SessionFile(session: $0, agent: "codex",
+                                                             project: "p", cwd: "/tmp",
+                                                             ts: ISODate.from(now), event: .working)) }
+        let records = ids.map { id in
+            record(event: .working, pinned: id == "d" || id == "b", id: id)
+        }
+        let order = SessionHistoryStore.railOrder(records, liveSlots: slots).map(\.id)
+        XCTAssertEqual(order, ["b", "d", "a", "c", "e"])
+        XCTAssertEqual(order.filter { !["b", "d"].contains($0) }, ["a", "c", "e"],
+                       "unpinned cubes keep their appended order")
+    }
+
     func testUnchangedRulesForPinsAndWork() {
         let old = Date().addingTimeInterval(-48 * 3600)
         XCTAssertTrue(eligible(record(event: .idle, pinned: true, lastActivity: old), hidden: false))

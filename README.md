@@ -95,7 +95,8 @@ local CLI transcripts ───────────────────�
 
 - Truthful state is more important than showing a state.
 - Only a real `needs_input` event may interrupt visually.
-- Active cubes keep stable positions.
+- Active cubes keep stable positions. Pinning is the one exception: a pinned
+  conversation moves to the top of the rail and its overview row moves with it.
 - Motion is brief and bounded; no sound or looping alarms by default.
 - A navigation failure must say what happened instead of silently doing nothing.
 

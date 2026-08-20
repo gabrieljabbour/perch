@@ -14,8 +14,15 @@ struct TileView: View {
     let consumeEmphasis: () -> Void
 
     @ObservedObject private var prefs = Prefs.shared
-    @State private var scale: CGFloat = 1.0
+    @State private var pulsing = false
     @State private var flash: Double = 0.0
+
+    /// The emphasis pulse and the failure flash are ONE-SHOT and must always return
+    /// to rest. They are driven by `.task(id:)` rather than a detached timer: SwiftUI
+    /// cancels the task when the tile disappears or the flag flips, and because the
+    /// sleep is `try?`-swallowed the reset line runs on the cancellation path too. A
+    /// detached `asyncAfter` had no such guarantee — if its reset was ever missed the
+    /// cube stayed visibly enlarged with nothing left to put it back.
 
     var body: some View {
         Group {
@@ -26,7 +33,8 @@ struct TileView: View {
             }
         }
         .frame(width: 24, height: 24)
-        .scaleEffect(scale)
+        .scaleEffect(pulsing ? 1.15 : 1.0)
+        .animation(.easeInOut(duration: 0.15), value: pulsing)
         .overlay(
             RoundedRectangle(cornerRadius: 6)
                 .fill(Color.red.opacity(flash))
@@ -43,21 +51,19 @@ struct TileView: View {
         .onTapGesture {
             if slot.file != nil { onTap() }
         }
-        .onChange(of: slot.emphasisNeedsInput, initial: true) { _, isOn in
-            guard isOn else { return }
-            withAnimation(.easeInOut(duration: 0.15)) { scale = 1.15 }
-            DispatchQueue.main.asyncAfter(deadline: .now() + 0.15) {
-                withAnimation(.easeInOut(duration: 0.15)) { scale = 1.0 }
-            }
+        .task(id: slot.emphasisNeedsInput) {
+            guard slot.emphasisNeedsInput else { return }
             consumeEmphasis()
+            pulsing = true
+            try? await Task.sleep(nanoseconds: 150_000_000)
+            pulsing = false
         }
-        .onChange(of: slot.emphasisFailed, initial: true) { _, isOn in
-            guard isOn else { return }
-            withAnimation(.easeOut(duration: 0.12)) { flash = 0.55 }
-            DispatchQueue.main.asyncAfter(deadline: .now() + 0.3) {
-                withAnimation(.easeOut(duration: 0.25)) { flash = 0 }
-            }
+        .task(id: slot.emphasisFailed) {
+            guard slot.emphasisFailed else { return }
             consumeEmphasis()
+            withAnimation(.easeOut(duration: 0.12)) { flash = 0.55 }
+            try? await Task.sleep(nanoseconds: 300_000_000)
+            withAnimation(.easeOut(duration: 0.25)) { flash = 0 }
         }
     }
 
@@ -81,28 +87,35 @@ struct TileView: View {
                         .rotationEffect(.degrees(-90))
                 }
             }
-            // A custom icon replaces the state glyph ONLY for calm states. For
-            // needs_input / blocked / failed the state glyph always wins and the
-            // custom icon demotes to a corner pip — otherwise DESIGN-V2's rule that
-            // "colour never carries meaning alone; glyph + hue pair" breaks at exactly
-            // the moment it matters, which is when something needs you.
+            // IDENTITY STAYS PUT. The centre of the cube always answers "which
+            // session is this" at full size — the agent mark, or the user's own icon
+            // if they set one. Shrinking Clawd to a 7pt pip and centring a question
+            // mark meant the tile changed identity at exactly the moment you looked
+            // at it (owner report, 2026-08-19).
+            //
+            // DESIGN-V2's rule is that colour never carries meaning alone — glyph and
+            // hue pair. That rule says a state glyph must be PRESENT, not that it must
+            // own the centre, so for needs_input / blocked / failed it becomes a
+            // badge in the corner: still a glyph, still paired with the hue, and it
+            // keeps its own contrast via a dark backing disc rather than competing
+            // with the mark behind it.
             let custom = prefs.icon(for: f)
-            let stateOwnsGlyph = [.needsInput, .blocked, .failed].contains(f.event)
-            if let custom, !stateOwnsGlyph {
+            let stateBadged = [.needsInput, .blocked, .failed].contains(f.event)
+            if let custom {
                 customIcon(custom, size: 12)
-            } else if !stateOwnsGlyph {
-                AgentMarkView(agent: f.agent, size: 13)
             } else {
-                Image(systemName: Self.symbol(for: f, now: now))
-                    .font(.system(size: 11, weight: .semibold))
-                    .foregroundStyle(.white)
+                AgentMarkView(agent: f.agent, size: 13)
             }
-            if let custom, stateOwnsGlyph {
-                customIcon(custom, size: 8)
-                    .offset(x: -8, y: 8)          // bottom-left pip
-            } else if stateOwnsGlyph {
-                AgentMarkView(agent: f.agent, size: 7)
-                    .offset(x: -8, y: 8)
+            if stateBadged {
+                ZStack {
+                    Circle()
+                        .fill(Color.black.opacity(0.55))
+                        .frame(width: 12, height: 12)
+                    Image(systemName: Self.symbol(for: f, now: now))
+                        .font(.system(size: 7, weight: .bold))
+                        .foregroundStyle(.white)
+                }
+                .offset(x: -7, y: 7)              // bottom-left badge
             }
             if SessionPresentation.isRecentCompletion(f, now: now) {
                 Circle()

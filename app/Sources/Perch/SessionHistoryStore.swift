@@ -182,16 +182,35 @@ final class SessionHistoryStore: ObservableObject {
     /// Current attention plus explicit pins. Calm sessions age off the rail after
     /// one day; working/problems/asks remain until their truthful state changes.
     func railRecords(liveSlots: [Slot], now: Date = Date()) -> [SessionRecord] {
-        let liveOrder = Dictionary(uniqueKeysWithValues: liveSlots.enumerated().map { ($0.element.id, $0.offset) })
         let eligible = allRecords(liveSlots: liveSlots).filter { record in
             Self.isRailEligible(record, hidden: Prefs.shared.isHiddenFromRail(record.id), now: now)
         }
-        // Cube order is identity: live slots keep their stable appended order and
-        // never reorder (M-APP-8). Pinning affects VISIBILITY (a pinned session stays
-        // on the rail regardless of age), never position — pin-first grouping lives in
-        // the library, not the rail. Non-live records (pinned-but-closed) fall after
-        // live slots, ordered by recency for determinism.
-        return eligible.sorted { a, b in
+        // PINS FLOAT TO THE TOP. The control is called "Pin to top" and the owner
+        // expects it to mean that (2026-08-19), which reverses the M-APP-8 fix-round
+        // disposition of "pins affect visibility, not position".
+        //
+        // Everything that has to move with the cube moves with it for free, because
+        // this array is the single order consumed by the rail column, the aligned
+        // overview rows, and hover targeting alike. Do not sort anywhere downstream:
+        // a second sort is how the rows and the cubes drift out of alignment, and the
+        // 1:1 row/cube pairing at a 30pt pitch is what makes cube identity legible.
+        //
+        // UNPINNED CUBES STILL NEVER REORDER AMONG THEMSELVES: they keep their stable
+        // appended live order, so a pin does not shuffle the rest of the fleet — it
+        // lifts one cube out and leaves everything else in the same relative place.
+        // Non-live records (pinned-but-closed) fall after live slots, ordered by
+        // recency for determinism.
+        return Self.railOrder(eligible, liveSlots: liveSlots)
+    }
+
+    /// Pure so the ordering rule above can be asserted directly.
+    static func railOrder(_ records: [SessionRecord], liveSlots: [Slot]) -> [SessionRecord] {
+        // uniquingKeysWith, not uniqueKeysWithValues: a duplicated slot id is a bug
+        // elsewhere, but it must not take the whole app down from a sort (M-APP-6).
+        let liveOrder = Dictionary(liveSlots.enumerated().map { ($0.element.id, $0.offset) },
+                                   uniquingKeysWith: { first, _ in first })
+        return records.sorted { a, b in
+            if a.pinned != b.pinned { return a.pinned }
             let ai = liveOrder[a.id] ?? .max, bi = liveOrder[b.id] ?? .max
             if ai != bi { return ai < bi }
             return a.lastUsed > b.lastUsed

@@ -38,7 +38,10 @@ The measure of success is that it stays visible and useful without becoming nois
 
 - Perch is welded to the right screen edge.
 - Each visible conversation has a 24 pt cube on a 30 pt pitch.
-- Cubes retain stable spatial order while live; they do not sort by status.
+- Cubes retain stable spatial order while live and never sort by status. Pinning
+  is the one thing that moves a cube: a pinned conversation floats to the top,
+  the rest keep their relative order, and the aligned overview row follows the
+  cube (owner decision 2026-08-19, reversing the M-APP-8 fix-round disposition).
 - The agent mark identifies Claude Code, Codex, or Amplifier.
 - The cube's color communicates state; urgent states also retain a glyph/label so
   color is never the only signal.
