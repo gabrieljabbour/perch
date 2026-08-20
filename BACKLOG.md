@@ -193,3 +193,94 @@ So nobody re-does these, and so the baseline this backlog builds on is clear:
   has real content to grow into.
 - **The two verification tools** → 90 analytic checks, plus optical bezel-adhesion
   strobing that went 6/8 failing → 0/8 across the fix.
+
+---
+
+# Owner request queue — 2026-08-20
+
+Captured verbatim in intent from the owner, with implementation notes. Nothing here
+is started unless a section says so.
+
+## 1. Clicking a cube must open that session's card
+
+The row in the hover overview opens a card; the cube itself appears not to. The state
+machine and the tap gesture both look correct (`TileView.onTapGesture` ->
+`interaction.select`, and `.collapsed + .select` is a legal transition), so this is
+most likely a hit-testing or event-routing defect, not a missing feature:
+`IslandPanel.mouseDown` forwards to `super`, and `pollHover` flips
+`panel.ignoresMouseEvents` off the drawn island rect at 15Hz — a stale rect there
+would eat the click. NEEDS A REAL CLICK TO DIAGNOSE: synthetic `CGEventPost` clicks
+are dropped without Accessibility trust (measured), so either the owner clicks once
+while the app runs under `PERCH_DEBUG=1`, or Accessibility trust is granted to the
+driving terminal and it becomes self-testable forever.
+
+## 2. Toggle the eyes off
+
+Needs the Preferences surface (roadmap §11 near-term item 4). `EyeModel` already
+owns all face state; the toggle should stop the 15Hz publisher, not just hide the
+view, and the strip's `eyeH + eyeGap` must leave the collapsed height when the eyes
+are off (it is in `IslandMetrics.collapsedHeight`, so it is a geometry change with a
+regression check).
+
+## 3. Placement: top, bottom, right — never the Dock's edge
+
+- Read the Dock's screen edge from the system (`com.apple.dock` `orientation`, plus
+  `visibleFrame` vs `frame` inference as the honest cross-check) and DISABLE that
+  edge in the picker rather than letting the user pick a broken placement. This
+  machine's Dock is on the left, so left is unavailable here.
+- Top placement should read as the notch growing: the island merges with the notch
+  and expands/contracts out of it, iPhone Dynamic Island style. Near-notch hover
+  should expand more eagerly than elsewhere along the edge.
+- Horizontal edges have far less room than a vertical one, so the cube strip needs
+  an overflow affordance: show what fits, and on hover reveal the rest ("+N more").
+- This is the geometry refactor PROJECT.md §11 already flags: `RailWindow`, the weld
+  side, expansion direction, `IslandLayout` (currently right-edge and downward by
+  construction), hover geometry, `perch-check` and `perch-bezel` all assume the right
+  edge. Expect the layout to become edge-parameterised rather than patched.
+
+## 4. Better automatic titles and summaries
+
+Deterministic and zero-key must stay first-class (PROJECT.md §4). Directions worth
+trying, in rough order of value per risk: use each harness's own richer local
+metadata before falling back to the first prompt; prefer the last USER intent over
+the last assistant sentence for "what is this session about"; recognise and strip
+harness scaffolding per agent; keep a stable title once earned instead of letting a
+later prompt rewrite it; and score candidate titles (specificity, verb presence,
+project-name redundancy) rather than taking the first non-empty one.
+
+## 5. A real Amplifier mark, not the letter "A"
+
+Delegated to an agent: understand what Amplifier is, design a mark that reads at
+24pt inside a cube, implement it as a vector in `AgentMarkView`, and keep it legible
+against every state colour in the palette.
+
+## 6. Frosted-glass appearance option
+
+A settings toggle between the current near-black silhouette and a translucent
+material (Apple's liquid-glass feel). `IslandShape` already owns the silhouette, so
+this is a fill/material swap plus a legibility pass — white-on-glass at 11pt over a
+bright wallpaper is the risk, and the state colours must stay distinguishable.
+
+## 7. Hide-until-hovered mode
+
+Option where Perch is invisible until the cursor enters its edge region: entering
+reveals it (collapsed or overview — owner is happy for us to choose), and dwelling
+longer expands it. Timings are ours to pick; they must be deterministic and testable,
+and the reveal must not fight the 250ms collapse grace. On the top/notch placement
+the same behaviour keys off proximity to the notch.
+
+## 8. Make the click-through verification system genuinely useful
+
+Delegated to an agent: audit `tools/perch-check` and `tools/perch-bezel` against what
+the app actually does today, drop checks that no longer assert anything real, cut the
+runtime (it currently boots the app once per scenario), and make failures point at
+the surface that broke. It has grown by accretion and nobody has pruned it.
+
+## 9. Highlight the session whose terminal is focused (RESEARCH)
+
+When the owner clicks into a terminal window, the matching cube should highlight.
+Needs research into what macOS will honestly tell an unsigned accessory app about the
+frontmost window and which pane/tab is focused, and how to map that to a session:
+`NSWorkspace.didActivateApplication` is free and gives the app, but pane/tab identity
+needs the Accessibility API (a trust prompt) or per-terminal scripting. The ASE
+`handle` (kind/tty/pid) is the mapping key that already exists.
