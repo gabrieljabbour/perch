@@ -379,7 +379,10 @@ class Amplifier(Harness):
 
     def __init__(self):
         super().__init__()
-        self._pending_questions = {}
+        # Amplifier tool/provider records can each exceed TAIL_BYTES. Retain the
+        # last lifecycle state and consume only newly completed records so a huge
+        # tool result cannot temporarily make an active session unobservable.
+        self._stream_cache = {}
 
     def discover(self):
         pat = os.path.expanduser("~/.amplifier/projects/*/sessions/*/events.jsonl")
@@ -412,16 +415,64 @@ class Amplifier(Harness):
         self._head_cache[path] = meta
         return meta
 
+    @classmethod
+    def _has_lifecycle(cls, lines):
+        return any(rec.get("event") in cls.MAP
+                   or (rec.get("event") == "tool:pre"
+                       and (rec.get("data") or {}).get("tool_name") == "question")
+                   for rec in jsonl(lines))
+
+    def _recover(self, path):
+        """Find a recent lifecycle event once, expanding past giant records."""
+        try:
+            size = os.path.getsize(path)
+        except OSError:
+            return [], 0
+        window = min(TAIL_BYTES, max(size, 1))
+        while True:
+            start = max(0, size - window)
+            lines, offset = read_complete_range(path, start)
+            if start > 0 and lines:
+                lines = lines[1:]       # first record began before `start`
+            if self._has_lifecycle(lines) or start == 0 or window >= CODEX_RECOVERY_MAX_BYTES:
+                return lines, offset
+            window = min(window * 2, CODEX_RECOVERY_MAX_BYTES)
+
+    def _records_since_last_observation(self, path):
+        cached = self._stream_cache.get(path)
+        try:
+            size = os.path.getsize(path)
+        except OSError:
+            return [], None
+        if cached is None or cached["offset"] > size:
+            lines, offset = self._recover(path)
+            cached = {
+                "offset": offset,
+                "state": None,
+                "task": "",
+                "activity": "",
+                "response": "",
+                "pending_questions": {},
+                "attention_kind": None,
+            }
+            self._stream_cache[path] = cached
+            return lines, cached
+        lines, offset = read_complete_range(path, cached["offset"])
+        cached["offset"] = offset
+        return lines, cached
+
     def observe(self, path):
         session, cwd = self._meta(path)
-        state, task, activity, response = None, "", "", ""
-        pending_questions = dict(self._pending_questions.get(path, {}))
-        attention_kind = None
-        if pending_questions:
-            activity = next(reversed(pending_questions.values()))
-            state = "needs_input"
-            attention_kind = "question"
-        for rec in jsonl(read_tail(path)):
+        lines, cached = self._records_since_last_observation(path)
+        if cached is None:
+            return None
+        state = cached["state"]
+        task = cached["task"]
+        activity = cached["activity"]
+        response = cached["response"]
+        pending_questions = cached["pending_questions"]
+        attention_kind = cached["attention_kind"]
+        for rec in jsonl(lines):
             data = rec.get("data") if isinstance(rec.get("data"), dict) else {}
             if rec.get("event") == "content_block:end":
                 block = data.get("block") if isinstance(data.get("block"), dict) else {}
@@ -479,7 +530,9 @@ class Amplifier(Harness):
                     activity = delegated_task(ti) or oneline(f"Delegating to {agent_hint}")
         if state is None:
             return None
-        self._pending_questions[path] = pending_questions
+        cached.update(state=state, task=task, activity=activity,
+                      response=response, pending_questions=pending_questions,
+                      attention_kind=attention_kind)
         if state == "working":
             summary = task or activity or response or "working"
         elif state == "needs_input":

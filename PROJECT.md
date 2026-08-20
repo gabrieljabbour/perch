@@ -120,6 +120,9 @@ Input detection currently works as follows:
   answer signal, because auto mode can otherwise make yellow flash too briefly.
 - Codex and Amplifier transcript activity emits 15-second working heartbeats so a
   genuinely active conversation does not immediately look stale.
+- Amplifier keeps an incremental per-transcript lifecycle cache. Large tool/model
+  records can exceed the 128 KiB tail window; they must retain the last truthful
+  state rather than briefly returning no observation and being retired as ended.
 
 When confidence is low, show a calm or stale state; never invent “needs you.”
 
@@ -270,7 +273,7 @@ git diff --check
 At baseline the last full verification was:
 
 - 26 native Swift tests passed;
-- 19 adapter tests passed;
+- 21 adapter tests passed;
 - 153 deterministic geometry checks passed;
 - the app was installed and restarted successfully.
 

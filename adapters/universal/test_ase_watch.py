@@ -87,6 +87,40 @@ class SummaryExtractionTests(unittest.TestCase):
         observation = harness.observe(path)
         self.assertEqual(observation.summary, "implement the native overview")
 
+    def test_amplifier_retains_working_state_across_giant_unmapped_record(self):
+        path = self.write_jsonl([
+            {"event": "prompt:submit", "data": {"prompt": "Audit the project"}},
+            {"event": "execution:start", "data": {}},
+        ])
+        harness = watcher.Amplifier()
+        harness._head_cache[path] = ("amp-session", "/tmp/project")
+        self.assertEqual(harness.observe(path).event, "working")
+
+        with open(path, "a") as handle:
+            handle.write(json.dumps({
+                "event": "tool:post",
+                "data": {"result": "x" * (watcher.TAIL_BYTES * 3)},
+            }) + "\n")
+
+        retained = harness.observe(path)
+        self.assertIsNotNone(retained)
+        self.assertEqual(retained.event, "working")
+        self.assertEqual(retained.summary, "Audit the project")
+
+    def test_amplifier_recovers_lifecycle_before_giant_tail_record(self):
+        path = self.write_jsonl([
+            {"event": "prompt:submit", "data": {"prompt": "Audit the project"}},
+            {"event": "execution:start", "data": {}},
+            {"event": "tool:post", "data": {"result": "x" * (watcher.TAIL_BYTES * 3)}},
+        ])
+        harness = watcher.Amplifier()
+        harness._head_cache[path] = ("amp-session", "/tmp/project")
+
+        recovered = harness.observe(path)
+        self.assertIsNotNone(recovered)
+        self.assertEqual(recovered.event, "working")
+        self.assertEqual(recovered.summary, "Audit the project")
+
     def test_amplifier_question_is_needs_input_until_tool_returns(self):
         records = [
             {"event": "prompt:submit", "data": {"prompt": "Design the workspace"}},
