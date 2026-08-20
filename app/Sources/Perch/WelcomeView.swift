@@ -1,165 +1,184 @@
 import SwiftUI
 
-/// Every word the greeting is allowed to say, in one place.
+/// The first-run greeting. An explicit, pinned surface (state `.welcome`) that owns
+/// its own envelope (`IslandMetrics.welcomeHeight`) rather than trying to teach in
+/// the empty-fleet hover budget — that constraint once squeezed the copy into
+/// fragments, and the owner's directive is that real sentences come first.
 ///
-/// Two hard constraints shape this copy: the entire greeting must fit the
-/// empty-fleet island (152pt of height, a 252pt column — no scrolling, ever),
-/// and every string must stay short enough to sit on one line at the 9.5pt
-/// body size that budget requires. OnboardingPrefsTests asserts both.
-enum WelcomeCopy {
-    static let title1 = "Hi — I'm Perch."
-    static let sub1 = "I keep an eye on your AI coding sessions. Each coloured cube on this edge is one conversation — you never have to hunt through terminal windows again."
-    /// The tile colour legend, teaching the palette the rail actually uses.
-    static let legend1: [(Color, String)] = [
-        (Palette.working, "Blue — it's working on something right now."),
-        (Palette.confirm, "Amber — it's waiting for you to answer."),
-        (Palette.vermillion, "Red — it's stuck or something failed. Green — just finished, all good."),
-        (Color.gray.opacity(0.55), "Gray — open and calm. A faded cube is an ended one."),
-    ]
-    static let arrival1 = "Open a session in Claude Code, Codex or Amplifier — its cube shows up here within seconds."
-
-    static let title2 = "How to look around"
-    static let bullets2 = [
-        "Hover anywhere on this edge to see what every session is doing at a glance.",
-        "Click a cube for its card — its status, what it's up to, and Open session to jump straight back to that terminal.",
-        "Right-click a cube or the rail for pinning, icons, tidying, and this tour.",
-        "See all sessions keeps your full history, searchable, so you can resume closed conversations.",
-    ]
-    static let ethos2 = "I never interrupt. Amber simply waits until you look — no sounds, no badges, no hurry."
-
-    static let gotIt = "Got it"
-    static let next = "Next"
-}
-
-/// The one-shot first-run greeting, rendered INSIDE the existing expanded
-/// overview envelope (state `.welcome`). No window, no overlay, no sizing
-/// math of its own: it lives in the 252pt content column and the standard
-/// expand/collapse spring carries it in and out.
-///
-/// The fit budget is the spec's hard rule: at an empty fleet the island offers
-/// 152pt minus 20pt of vertical padding = 132pt. Title + pages + button below
-/// total ~131pt, reached by the spec's own rule order — copy shrunk to
-/// one-liners first, body at the 9.5pt floor second. The island is never
-/// grown and there is never a ScrollView here.
+/// Three pages, plain type, no truncation. What changes when copy grows is the
+/// envelope: a rendered-fit test asserts the pages stay inside it, and the envelope
+/// constant is measured, never eyeballed.
 struct WelcomeView: View {
     let onDismiss: () -> Void
+    @State private var page: Int
 
-    @State private var page = 0
+    init(onDismiss: @escaping () -> Void, startPage: Int = 0) {
+        self.onDismiss = onDismiss
+        _page = State(initialValue: startPage)
+    }
+
+    private let bodyFont: CGFloat = 11
+    private let bodyColor = Color.white.opacity(0.78)
 
     var body: some View {
         VStack(alignment: .leading, spacing: 0) {
             header
-            if page == 0 {
-                pageOne
-                    .transition(.identity)   // instant swap: no motion of our own
-            } else {
-                pageTwo
-                    .transition(.identity)
+            Group {
+                if page == 0 { pageOne } else if page == 1 { pageTwo } else { pageThree }
             }
+            .transition(.identity)          // instant swap: no motion of our own
             Spacer(minLength: 0)
-            Button(page == 0 ? WelcomeCopy.next : WelcomeCopy.gotIt) {
-                if page == 0 {
-                    page = 1                  // plain state flip, unanimated
+            Button(page < WelcomeCopy.pageCount - 1 ? WelcomeCopy.next : WelcomeCopy.gotIt) {
+                if page < WelcomeCopy.pageCount - 1 {
+                    page += 1                  // plain state flip, unanimated
                 } else {
                     onDismiss()
                 }
             }
             .buttonStyle(UnifiedPrimaryButtonStyle())
-            .padding(.top, 1)
+            .padding(.top, 8)
         }
-        .frame(width: 252, alignment: .topLeading)
+        .frame(maxWidth: .infinity, alignment: .leading)
+        .padding(.horizontal, 4)
     }
 
-    /// Page dots + the close button. The header row is the only 12pt of
-    /// overhead the greeting spends beyond its copy.
+    /// Page dots + the close button.
     private var header: some View {
-        HStack(spacing: 4) {
-            ForEach(0..<2, id: \.self) { i in
+        HStack(spacing: 5) {
+            ForEach(0..<WelcomeCopy.pageCount, id: \.self) { i in
                 Circle()
                     .fill(Color.white.opacity(i == page ? 0.85 : 0.25))
-                    .frame(width: 4, height: 4)
+                    .frame(width: 5, height: 5)
             }
             Spacer(minLength: 0)
             Button(action: onDismiss) {
                 Image(systemName: "xmark")
-                    .font(.system(size: 8, weight: .bold))
+                    .font(.system(size: 9, weight: .bold))
                     .foregroundStyle(Color.white.opacity(0.6))
-                    .frame(width: 12, height: 12)
+                    .frame(width: 14, height: 14)
                     .contentShape(Rectangle())
             }
             .buttonStyle(.plain)
             .accessibilityLabel("Close the introduction")
         }
-        .frame(height: 12)
+        .frame(height: 14)
     }
 
     private var pageOne: some View {
-        VStack(alignment: .leading, spacing: 0) {
-            Text(WelcomeCopy.title1)
-                .font(.system(size: 15, weight: .semibold))
-                .foregroundStyle(Color.white.opacity(0.92))
-                .lineLimit(1)
-                .padding(.top, 2)
-            Text(WelcomeCopy.sub1)
-                .font(.system(size: 9.5))
-                .foregroundStyle(Color.white.opacity(0.72))
-                .lineLimit(2)
-                .fixedSize(horizontal: false, vertical: true)
-                .padding(.top, 1)
-            VStack(alignment: .leading, spacing: 1) {
-                ForEach(WelcomeCopy.legend1.indices, id: \.self) { i in
-                    HStack(spacing: 6) {
-                        Circle()
-                            .fill(WelcomeCopy.legend1[i].0)
-                            .frame(width: 8, height: 8)
-                        Text(WelcomeCopy.legend1[i].1)
-                            .font(.system(size: 9.5))
-                            .foregroundStyle(Color.white.opacity(0.72))
-                            .lineLimit(1)
-                    }
-                }
+        VStack(alignment: .leading, spacing: 7) {
+            title(WelcomeCopy.title1)
+            body(WelcomeCopy.sub1)
+            VStack(alignment: .leading, spacing: 2) {
+                BodyText(WelcomeCopy.line1)
+                BodyText(WelcomeCopy.line2)
+                BodyText(WelcomeCopy.line3)
+                BodyText(WelcomeCopy.line4)
+                BodyText(WelcomeCopy.line5)
             }
-            .padding(.top, 2)
-            Text(WelcomeCopy.arrival1)
-                .font(.system(size: 9.5))
-                .foregroundStyle(Color.white.opacity(0.72))
-                .lineLimit(2)
-                .fixedSize(horizontal: false, vertical: true)
-                .padding(.top, 2)
+            .padding(.top, 1)
+            body(WelcomeCopy.arrival1)
         }
         .accessibilityElement(children: .combine)
     }
 
     private var pageTwo: some View {
-        VStack(alignment: .leading, spacing: 0) {
-            Text(WelcomeCopy.title2)
-                .font(.system(size: 15, weight: .semibold))
-                .foregroundStyle(Color.white.opacity(0.92))
-                .lineLimit(1)
-                .padding(.top, 2)
-            VStack(alignment: .leading, spacing: 1) {
-                ForEach(WelcomeCopy.bullets2.indices, id: \.self) { i in
-                    HStack(alignment: .firstTextBaseline, spacing: 5) {
-                        Circle()
-                            .fill(Color.white.opacity(0.5))
-                            .frame(width: 4, height: 4)
-                            .alignmentGuide(.firstTextBaseline) { d in d[.bottom] - 2 }
-                        Text(WelcomeCopy.bullets2[i])
-                            .font(.system(size: 9.5))
-                            .foregroundStyle(Color.white.opacity(0.72))
-                            .lineLimit(2)
-                            .fixedSize(horizontal: false, vertical: true)
-                    }
-                }
+        VStack(alignment: .leading, spacing: 7) {
+            title(WelcomeCopy.title2)
+            ForEach(WelcomeCopy.verbs.indices, id: \.self) { i in
+                bullet(WelcomeCopy.verbs[i])
             }
-            .padding(.top, 2)
-            Text(WelcomeCopy.ethos2)
-                .font(.system(size: 9.5))
-                .foregroundStyle(Color.white.opacity(0.55))
-                .lineLimit(2)
-                .fixedSize(horizontal: false, vertical: true)
+        }
+        .accessibilityElement(children: .combine)
+    }
+
+    private var pageThree: some View {
+        VStack(alignment: .leading, spacing: 7) {
+            title(WelcomeCopy.title3)
+            ForEach(WelcomeCopy.tidying.indices, id: \.self) { i in
+                bullet(WelcomeCopy.tidying[i])
+            }
+            body(WelcomeCopy.ethos2)
+                .foregroundStyle(bodyColor.opacity(0.85))
                 .padding(.top, 2)
         }
         .accessibilityElement(children: .combine)
     }
+
+    private func title(_ text: String) -> some View {
+        Text(text)
+            .font(.system(size: 16, weight: .semibold))
+            .foregroundStyle(Color.white.opacity(0.92))
+    }
+
+    private func body(_ text: String) -> Text {
+        Text(text)
+            .font(.system(size: bodyFont))
+    }
+
+    private func BodyText(_ text: String) -> some View {
+        HStack(alignment: .firstTextBaseline, spacing: 6) {
+            Circle()
+                .fill(bodyColor.opacity(0.4))
+                .frame(width: 5, height: 5)
+                .alignmentGuide(.firstTextBaseline) { d in d[.bottom] - 3 }
+            body(text)
+        }
+        .fixedSize(horizontal: false, vertical: true)
+    }
+
+    private func bullet(_ text: String) -> some View {
+        HStack(alignment: .firstTextBaseline, spacing: 6) {
+            Circle()
+                .fill(bodyColor.opacity(0.4))
+                .frame(width: 5, height: 5)
+                .alignmentGuide(.firstTextBaseline) { d in d[.bottom] - 3 }
+            body(text)
+                .fixedSize(horizontal: false, vertical: true)
+        }
+    }
+}
+
+/// All greeting copy in one place; any derived length caps/tests live next to it.
+/// Every string: a complete sentence in plain English, and never truncated by the
+/// view (no line limits on this surface).
+enum WelcomeCopy {
+    static let pageCount = 3
+
+    // Page 1 — what Perch is.
+    static let title1 = "Hi — I'm Perch."
+    static let sub1 = "I watch all your AI coding sessions and keep them here as colored cubes, on the right edge of your screen — one cube per conversation."
+    static let line1 = "\u{2022} Blue means it's working right now."
+    static let line2 = "\u{2022} Amber means it's waiting for you to answer."
+    static let line3 = "\u{2022} Red means it's stuck, or something failed."
+    static let line4 = "\u{2022} Green means finished within the hour."
+    static let line5 = "\u{2022} Gray means open and calm; faded gray means ended."
+    static let arrival1 = "Open a session in Claude Code, Codex, or Amplifier — its cube shows up here within seconds."
+    static let bullet1 = "Click a cube or row for its card: what it's doing, its folder, and Open session to jump back to that exact terminal."
+    static let bullet2 = "Pin keeps a cube at the top of the rail, framed in violet — no matter how old it gets. Click the card's pin again to unpin."
+    static let bullet3 = "Rename a session from its card to replace my guessed title with your own."
+    static let bullet4 = "Right-click any cube for icons, pinning, and everything else; right-click the rail itself for rail-level options."
+
+    // Page 2 — the verbs.
+    static let title2 = "How to use the rail"
+    static let verbs = [
+        "Hover this edge to see every session at a glance, one aligned line per cube.",
+        "Click a cube for its card: its status, what it's up to, and Open session — the fast way back to that exact terminal window.",
+        "Right-click the rail (any non-cube area) for icons, pinning, this tour again, and tidying.",
+        "Pin a cube and it stays at the top of the rail, framed in violet, no matter how old the session gets.",
+        "See all sessions holds your full searchable history — resumable even after a day's gone by.",
+    ]
+
+    // Page 3 — tidying + the ethos.
+    static let title3 = "Keep it tidy, forget it exists"
+    static let tidying = [
+        "Remove from rail clears a calm cube without closing anything; it remains in See all sessions.",
+        "Change your mind? Same menu has Restore hidden sessions to bring them all back.",
+        "If a cube is a regular companion, give it an icon from the right-click menu.",
+        "Rename from the card to put your name on a session — mine are only guesses.",
+        "Right-click the rail itself for this tour again, any time (\"How Perch works\").",
+    ]
+    static let ethos2 = "I never interrupt. An amber cube simply waits until you look — no sounds, no badges, no hurry."
+
+    static let gotIt = "Got it"
+    static let next = "Next"
 }

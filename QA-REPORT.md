@@ -464,3 +464,12 @@ The element fit test (rendered fittingSize ≤ envelope) is the real gate; char 
 are advisory. perch-check: 158/158 including the welcome scenario (flush,
 welcome-pinned, stable, no-clip). Battery v4 also landed overnight green:
 bezel 0/8 detached, greeting flush and stable with cursor away.
+## Greeting, grown for real copy (2026-08-20, owner directive "any size you need")
+The greeting now teaches in three typed-out pages: what Perch is and the six
+colors; every verb (hover, click, card, Open session, pin, replay, right-click,
+See all); tidying (remove from rail, restore hidden, icons, rename, recall tour).
+Larger type (16pt title / 11pt body), zero truncation, and the envelope follows
+the copy — IslandMetrics.welcomeHeight = 228, sized by measuring the pages, not
+the old empty-fleet budget. Rendered-fit test asserts every page stays within it
+forever. 58/58 tests, 158/158 checks, live screenshot at
+~/Desktop/perch-shots/onboarding-page1-new.png.

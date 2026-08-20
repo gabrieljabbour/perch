@@ -29,10 +29,10 @@ enum IslandMetrics {
 
     /// The first-run greeting gets its own envelope, parallel to the library's: an
     /// explicit, pinned surface may be taller than the hover overview, but never
-    /// grows past one fixed number either. 212 = two calm pages of real sentences
-    /// (measured via the fit harness) plus breathing room; "calm copy beats cramped
-    /// copy" was an owner directive.
-    static let welcomeHeight: CGFloat = 212
+    /// grows past one fixed number either. Owner directive: calm, complete sentences
+    /// beat cramped fragments — the envelope is sized to fit the copy, not the other
+    /// way around (rendered fit test measures every page).
+    static let welcomeHeight: CGFloat = 228
     static let railGutter: CGFloat = 8
 
     static let padV: CGFloat = 10

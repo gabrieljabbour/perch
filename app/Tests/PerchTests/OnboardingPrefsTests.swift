@@ -82,33 +82,43 @@ final class OnboardingPrefsTests: XCTestCase {
         XCTAssertTrue(prefs.shouldShowWelcome)
     }
 
-    // MARK: Copy budget — the greeting owns a 212pt welcome envelope. These caps
-    // only keep titles single-line and the body comfortably small; the RENDER test
-    // below is the actual overflow gate. Owner directive: proper sentences beat
-    // fragments, so the budget serves the copy, never the other way around.
+    // MARK: Copy budget — light char caps so a page of text can never silently turn
+    // into a wall. The RENDER test below is the real overflow gate (measured against
+    // the envelope), so these caps are generous; the owner prioritised full sentences
+    // over dense copy, and the envelope exists to serve that.
 
     func testWelcomeCopyFitsTheBudget() {
-        XCTAssertLessThanOrEqual(WelcomeCopy.title1.count, 34)
-        XCTAssertLessThanOrEqual(WelcomeCopy.title2.count, 34)
-        let body = [WelcomeCopy.sub1, WelcomeCopy.arrival1, WelcomeCopy.ethos2]
-            + WelcomeCopy.legend1.map(\.1) + WelcomeCopy.bullets2
-        for string in body {
-            // Loose cap; the render test below is the real overflow gate.
-            XCTAssertLessThanOrEqual(string.count, 164, string)
+        for title in [WelcomeCopy.title1, WelcomeCopy.title2, WelcomeCopy.title3] {
+            XCTAssertLessThanOrEqual(title.count, 40, title)
         }
-        XCTAssertEqual(WelcomeCopy.legend1.count, 4)
-        XCTAssertEqual(WelcomeCopy.bullets2.count, 4)
+        let body = [WelcomeCopy.sub1, WelcomeCopy.arrival1, WelcomeCopy.ethos2,
+                    WelcomeCopy.line1, WelcomeCopy.line2, WelcomeCopy.line3,
+                    WelcomeCopy.line4, WelcomeCopy.line5,
+                    WelcomeCopy.bullet1, WelcomeCopy.bullet2, WelcomeCopy.bullet3,
+                    WelcomeCopy.bullet4]
+            + WelcomeCopy.verbs + WelcomeCopy.tidying
+        for string in body {
+            XCTAssertLessThanOrEqual(string.count, 180, string)
+        }
+        XCTAssertEqual(WelcomeCopy.pageCount, 3)
+        XCTAssertEqual(WelcomeCopy.verbs.count, 5)
+        XCTAssertEqual(WelcomeCopy.tidying.count, 5)
         XCTAssertEqual(WelcomeCopy.gotIt, "Got it")
         XCTAssertEqual(WelcomeCopy.next, "Next")
     }
 
-    // MARK: Fit — the copy budget above guards char counts; this guards what
-    // actually matters: the rendered greeting must fit its envelope. A layout
-    // refactor that grows content past it fails here, not on a user's screen.
+    // MARK: Fit — renders every page in an NSHostingView and asserts the natural
+    // height stays inside the greeting's welcome envelope. A copy or layout change
+    // that outgrows it fails here, loudly, instead of truncating on a user's screen.
+    @MainActor
     func testWelcomeViewFitsTheWelcomeEnvelope() {
-        let host = NSHostingView(rootView: WelcomeView(onDismiss: {}))
-        let fit = host.fittingSize
-        XCTAssertLessThanOrEqual(fit.height, IslandMetrics.welcomeHeight - RailWindow.padV * 2,
-                                 "greeting must never outgrow the welcome envelope")
+        for page in 0..<WelcomeCopy.pageCount {
+            let host = NSHostingView(rootView: WelcomeView(onDismiss: {}, startPage: page))
+            let fit = host.fittingSize
+            XCTAssertLessThanOrEqual(fit.height,
+                IslandMetrics.welcomeHeight - RailWindow.padV * 2,
+                "greeting page \(page) must never outgrow the welcome envelope " +
+                "(got \(fit.height)pt)")
+        }
     }
 }
