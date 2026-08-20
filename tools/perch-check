@@ -40,6 +40,7 @@ import ctypes
 import ctypes.util
 import json
 import os
+import re
 import subprocess
 import sys
 import time
@@ -51,6 +52,42 @@ BINARY = os.environ.get(
 )
 PROBE = "/tmp/perch-probe.jsonl"
 PREFS = "/tmp/perch-prefs-check.json"
+
+# H-ADP-2: the scenario binary is the SAME path the LaunchAgent's KeepAlive runs, so
+# the old `pkill -f ".build/debug/Perch"` killed the user's live app on every run —
+# and launchd respawned it mid-scenario, leaving two instances fighting. Unload the
+# agent for the duration of the checks (disabling KeepAlive), then re-load it when
+# done, success or failure.
+PLIST = os.path.expanduser("~/.agents/launchagents/com.perch.app.plist")
+
+
+def _launchctl(*args):
+    subprocess.run(["launchctl", *args], capture_output=True)
+
+
+def unload_live_app():
+    _launchctl("bootout", "gui/%d/com.perch.app" % os.getuid())
+
+
+def reload_live_app():
+    if os.path.exists(PLIST):
+        _launchctl("bootstrap", "gui/%d" % os.getuid(), PLIST)
+
+
+def kill_scenario_apps():
+    # With the agent unloaded this only matches local scenario instances.
+    subprocess.run(["pkill", "-f", re.escape(BINARY)], capture_output=True)
+
+
+def require_displays():
+    # Locked/headless consoles expose no display info; exit with a pointer, not a
+    # ValueError traceback deep in cursor-target math (safe for CI runners).
+    if not displays():
+        print("error: no displays visible — the console is locked or headless; "
+              "unlock the console to run perch-check.", file=sys.stderr)
+        sys.exit(2)
+
+
 
 # Slot layouts worth checking. The interesting axis is WHERE the waiting tile
 # sits: the lean is ±4° for off-centre needs and 0 dead centre, and the clipping
@@ -188,8 +225,7 @@ def read_probe(path):
 
 
 def run_scenario(name, spec, res, verbose=False, keep=False):
-    subprocess.run(["pkill", "-f", ".build/debug/Perch"],
-                   capture_output=True)
+    kill_scenario_apps()
     time.sleep(0.8)
     if os.path.exists(PROBE):
         os.unlink(PROBE)
@@ -384,7 +420,7 @@ def icon_noop(res):
                              "project:perch-app": {"emoji": "\U0001F525"},
                              "project:aunt-site": {"symbol": "flask.fill"},
                              "project:tax-bot": {"symbol": "banknote.fill"}}})):
-        subprocess.run(["pkill", "-f", ".build/debug/Perch"], capture_output=True)
+        kill_scenario_apps()
         time.sleep(0.8)
         with open(PREFS, "w") as f:
             json.dump(prefs, f)
@@ -426,16 +462,22 @@ def main():
               file=sys.stderr)
         return 2
 
-    todo = [("ad-hoc", args.scenario)] if args.scenario else SCENARIOS
-    res = Result()
-    for name, spec in todo:
-        run_scenario(name, spec, res, verbose=args.verbose, keep=args.keep)
-    if not args.scenario:
-        icon_noop(res)
-    code = res.report()
-    if code:
-        print("\nFailing checks describe the DRAWN result, not the source. "
-              "Re-run with PERCH_DEBUG=1 for the running commentary.")
+    require_displays()
+    unload_live_app()
+    try:
+        todo = [("ad-hoc", args.scenario)] if args.scenario else SCENARIOS
+        res = Result()
+        for name, spec in todo:
+            run_scenario(name, spec, res, verbose=args.verbose, keep=args.keep)
+        if not args.scenario:
+            icon_noop(res)
+        code = res.report()
+        if code:
+            print("\nFailing checks describe the DRAWN result, not the source. "
+                  "Re-run with PERCH_DEBUG=1 for the running commentary.")
+    finally:
+        kill_scenario_apps()
+        reload_live_app()
     return code
 
 

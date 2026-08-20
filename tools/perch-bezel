@@ -32,6 +32,7 @@ import ctypes
 import ctypes.util
 import os
 import struct
+import re
 import subprocess
 import sys
 import tempfile
@@ -42,6 +43,35 @@ BINARY = os.environ.get(
     "PERCH_BINARY",
     os.path.expanduser("~/Library/Caches/Perch/build/debug/Perch"),
 )
+
+# H-ADP-2: same binary path the installed LaunchAgent runs; unload the agent for the
+# strobe run so KeepAlive cannot respawn a second instance mid-probe, then restore.
+PLIST = os.path.expanduser("~/.agents/launchagents/com.perch.app.plist")
+
+
+def _launchctl(*args):
+    subprocess.run(["launchctl", *args], capture_output=True)
+
+
+def unload_live_app():
+    _launchctl("bootout", "gui/%d/com.perch.app" % os.getuid())
+
+
+def reload_live_app():
+    if os.path.exists(PLIST):
+        _launchctl("bootstrap", "gui/%d" % os.getuid(), PLIST)
+
+
+def kill_scenario_apps():
+    subprocess.run(["pkill", "-f", re.escape(BINARY)], capture_output=True)
+
+
+def require_displays():
+    if not displays():
+        print("error: no displays visible — the console is locked or headless; "
+              "unlock the console to run perch-bezel.", file=sys.stderr)
+        sys.exit(2)
+
 STRIP_W = 6          # a column just inside the bezel
 STRIP_H = 90         # tall enough to cross several tiles
 
@@ -134,7 +164,9 @@ def main():
         print("error: build app/ first", file=sys.stderr)
         return 2
 
-    subprocess.run(["pkill", "-f", ".build/debug/Perch"], capture_output=True)
+    require_displays()
+    unload_live_app()
+    kill_scenario_apps()
     time.sleep(0.8)
     env = dict(os.environ, PERCH_SCENARIO=args.scenario)
     proc = subprocess.Popen([BINARY], env=env,
@@ -193,6 +225,7 @@ def main():
         return 1 if failures else 0
     finally:
         proc.terminate()
+        reload_live_app()
         try:
             proc.wait(timeout=3)
         except Exception:

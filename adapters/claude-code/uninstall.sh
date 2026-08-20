@@ -4,10 +4,10 @@
 # Two-step safety:
 #   1. Stash the CURRENT settings.json at settings.json.pre-uninstall
 #      (so the uninstall itself is reversible).
-#   2. Restore the pre-Perch backup at settings.json.perch-backup.
-#
-# If no backup exists, falls back to surgically removing only entries whose
-# command references this adapter's emitter, leaving everything else intact.
+#   2. Surgically remove only entries whose command references this adapter's
+#      emitter, leaving everything else intact. We never wholesale-restore
+#      settings.json.perch-backup: it froze at install time, and restoring it
+#      would destroy unrelated user edits made since (the H-ADP-1 data-loss bug).
 set -euo pipefail
 
 CLAUDE_DIR="$HOME/.claude"
@@ -24,14 +24,11 @@ fi
 cp "$SETTINGS" "$PRE_UNINSTALL"
 echo "current settings stashed: $PRE_UNINSTALL"
 
-if [ -f "$BACKUP" ]; then
-  cp "$BACKUP" "$SETTINGS"
-  echo "restored pre-Perch backup: $BACKUP"
-  echo "done. (Backups kept on disk; delete $BACKUP and $PRE_UNINSTALL manually if you want.)"
-  exit 0
-fi
-
-echo "no backup found; removing Perch hook entries surgically..."
+# H-ADP-1: NEVER restore $BACKUP over the current settings. The pre-Perch snapshot is
+# frozen at install time; anything the user changed since (other hooks, model config,
+# permissions) would be silently destroyed by a wholesale restore. Always remove
+# Perch's entries surgically. $BACKUP is kept on disk as install provenance.
+echo "removing Perch hook entries surgically (your other settings stay verbatim)..."
 
 ase_find_python() {
   local cand
