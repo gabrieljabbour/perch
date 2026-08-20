@@ -67,6 +67,24 @@ enum SessionMenu {
         iconsItem.submenu = icons
         menu.addItem(iconsItem)
 
+        // A calm session can leave the rail by hand. Alive-but-calm sessions are not
+        // aged off overnight anymore; the rail declutter verb belongs on the tile.
+        // Guarded to calm tiles only: hiding a needs_input tile would hide a debt.
+        if !Prefs.shared.isPinned(sessionID: slot.id), [.idle, .done].contains(f.event) {
+            menu.addItem(.separator())
+            let hide = NSMenuItem(title: "Remove from rail",
+                                  action: #selector(Delegate.removeFromRail), keyEquivalent: "")
+            hide.target = delegate
+            menu.addItem(hide)
+        }
+        if Prefs.shared.hiddenFromRailCount > 0 {
+            let restore = NSMenuItem(
+                title: "Restore hidden sessions (\(Prefs.shared.hiddenFromRailCount))",
+                action: #selector(Delegate.restoreHidden), keyEquivalent: "")
+            restore.target = delegate
+            menu.addItem(restore)
+        }
+
         // The triage verbs live here too, so a waiting session can be handled without
         // waiting for its card. The card keeps them as well: it has to work while the
         // island is collapsed, which is its whole point.
@@ -132,5 +150,15 @@ enum SessionMenu {
 
         @objc func snooze() { store?.snooze(slot.id, seconds: 900) }
         @objc func dismiss() { store?.dismiss(slot.id) }
+
+        @objc func removeFromRail() {
+            Prefs.shared.hideFromRail(slot.id)
+            store?.report(focus: "removed from rail — still in See all")
+        }
+
+        @objc func restoreHidden() {
+            Prefs.shared.restoreAllHiddenFromRail()
+            store?.report(focus: "hidden sessions restored")
+        }
     }
 }

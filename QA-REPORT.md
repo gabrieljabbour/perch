@@ -403,3 +403,12 @@ clear an alias, making it permanent. Fix: the stale alias was removed from
 prefs.json (backup saved), and `Prefs.setAlias` now refuses to persist a rename
 without a session identity — folder/project-level title aliases can never be
 written by the rename flow again. Regression test added (30/30 pass).
+## Product change (2026-08-19 22:35, night session)
+**Alive-terminal sessions stay on the rail (owner decision).** Calm idle/done
+sessions whose terminal is still open (honest handle.pid liveness) no longer age
+off the rail at 24h — they persist as gray (idle/ready). Handle-less calm sessions
+still age off (no proof of life). Verified live: a synthetic 26h-old idle session
+with an alive pid stayed; killing the pid started the normal dim→gap fade.
+Added the declutter verbs to the tile right-click menu: "Remove from rail" (calm,
+non-pinned tiles only — hiding a needs_input tile would hide a debt) and
+"Restore hidden sessions (n)". Hidden sessions remain searchable in See all.

@@ -26,9 +26,12 @@ final class Prefs: ObservableObject {
         var icons: [String: Icon] = [:]
         var aliases: [String: String] = [:]
         var pinnedSessionIDs: Set<String> = []
+        /// Sessions the user removed from the rail by hand ("Remove from rail").
+        /// They stay searchable in the library; an alive terminal revokes nothing.
+        var hiddenRailSessions: Set<String> = []
 
         private enum CodingKeys: String, CodingKey {
-            case v, icons, aliases, pinnedSessionIDs
+            case v, icons, aliases, pinnedSessionIDs, hiddenRailSessions
         }
 
         init() {}
@@ -41,6 +44,7 @@ final class Prefs: ObservableObject {
             icons = try c.decodeIfPresent([String: Icon].self, forKey: .icons) ?? [:]
             aliases = try c.decodeIfPresent([String: String].self, forKey: .aliases) ?? [:]
             pinnedSessionIDs = try c.decodeIfPresent(Set<String>.self, forKey: .pinnedSessionIDs) ?? []
+            hiddenRailSessions = try c.decodeIfPresent(Set<String>.self, forKey: .hiddenRailSessions) ?? []
         }
     }
 
@@ -151,6 +155,20 @@ final class Prefs: ObservableObject {
     /// Clears every key this session matches, not just the most specific one —
     /// otherwise "Clear icon" appears to do nothing when the icon came from a
     /// project-level entry.
+    // MARK: Remove from rail
+
+    func hideFromRail(_ sessionID: String) {
+        guard !sessionID.isEmpty else { return }
+        store.hiddenRailSessions.insert(sessionID)
+        save()
+    }
+
+    func restoreAllHiddenFromRail() { store.hiddenRailSessions = []; save() }
+
+    func isHiddenFromRail(_ sessionID: String) -> Bool { store.hiddenRailSessions.contains(sessionID) }
+
+    var hiddenFromRailCount: Int { store.hiddenRailSessions.count }
+
     func clear(for f: SessionFile) {
         for key in Self.keys(for: f) { store.icons.removeValue(forKey: key) }
         save()

@@ -156,9 +156,16 @@ final class SessionHistoryStore: ObservableObject {
     func railRecords(liveSlots: [Slot], now: Date = Date()) -> [SessionRecord] {
         let liveOrder = Dictionary(uniqueKeysWithValues: liveSlots.enumerated().map { ($0.element.id, $0.offset) })
         let eligible = allRecords(liveSlots: liveSlots).filter { record in
+            if Prefs.shared.isHiddenFromRail(record.id) { return false }
             if record.pinned { return true }
             guard record.isLive, let event = record.liveSlot?.file?.event else { return false }
             if [.spawned, .working, .needsInput, .blocked, .failed].contains(event) { return true }
+            // Open terminal = honest life: a calm session whose terminal is still open
+            // stays on the rail as gray (idle/ready) — no age-off while it can still
+            // be returned to. Requires an honest handle.pid; handle-less calm sessions
+            // still age off at 24h (we cannot prove they are open).
+            if [.idle, .done].contains(event),
+               record.liveSlot?.file?.handle?.processAlive == true { return true }
             return now.timeIntervalSince(record.lastUsed) < 24 * 3600
         }
         // Cube order is identity: live slots keep their stable appended order and
