@@ -76,26 +76,30 @@ struct TileView: View {
             RoundedRectangle(cornerRadius: 6)
                 .fill(Self.color(for: f, now: now))
             if f.event == .needsInput {
-                RoundedRectangle(cornerRadius: 6)
-                    .strokeBorder(Self.needsColor(f), lineWidth: 1.5)
-                // Waiting arc: thin ring filling clockwise 2min → 10min (ceiling —
-                // waiting escalation tops out, it never keeps growing).
+                // The waiting rim: fills 2min → 10min, then stops (the escalation has
+                // a ceiling; it never keeps growing, speeds up, or goes red).
                 //
-                // It MUST contrast with the fill. Drawn in needsColor it was the exact
-                // colour of the tile underneath, so a 29pt amber ring over a 24pt amber
-                // square did not read as a ring at all — it read as the cube being
-                // bigger and rounder than its neighbours, which is what the owner
-                // reported (2026-08-19, screenshot). Ivory keeps the escalation legible
-                // without going red or louder, per DESIGN-V2's ceiling.
+                // It runs along the tile's OWN edge and STAYS INSIDE THE 24pt
+                // FOOTPRINT. Two owner reports came out of getting this wrong: as a
+                // 29pt circle in the fill colour it read as "the cube is bigger and
+                // rounder than its neighbours", and once given contrast it read as
+                // "a weird circle around the cube". Both were the same bug — an
+                // indicator drawn outside the thing it describes. A needs_input tile
+                // must occupy exactly the same 24pt as every other tile, or the rail
+                // stops being a column of equals and starts shouting.
                 let wait = waitSeconds(f)
-                if queued, wait > 120 {
-                    let progress = min((wait - 120) / 480, 1.0)
-                    Circle()
+                let progress = queued && wait > 120 ? min((wait - 120) / 480, 1.0) : 0
+                if progress > 0 {
+                    // Faint full-lap track, so a partly-filled rim reads as progress
+                    // rather than as a broken border.
+                    RoundedRectangle(cornerRadius: 6)
+                        .inset(by: 0.75)
+                        .stroke(Color.white.opacity(0.18), lineWidth: 1.5)
+                    RoundedRectangle(cornerRadius: 6)
+                        .inset(by: 0.75)
                         .trim(from: 0, to: progress)
-                        .stroke(Color.white.opacity(0.92),
+                        .stroke(Color.white.opacity(0.85),
                                 style: StrokeStyle(lineWidth: 1.5, lineCap: .round))
-                        .frame(width: 29, height: 29)
-                        .rotationEffect(.degrees(-90))
                 }
             }
             // IDENTITY STAYS PUT. The centre of the cube always answers "which
