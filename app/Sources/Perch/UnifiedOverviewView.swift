@@ -1,5 +1,20 @@
 import SwiftUI
 
+/// Reports the overview roster's scroll offset to `slotUnderCursor`; without it a
+/// scrolled roster maps the cursor to the wrong row (stale review assumption: fixed
+/// pitch from the top).
+private struct OverviewScrollOffsetKey: PreferenceKey {
+    static var defaultValue: CGFloat { 0 }
+    static func reduce(value: inout CGFloat, nextValue: () -> CGFloat) { value = nextValue() }
+}
+
+/// Shared cursor-targeting state for the cross-highlight/right-click path.
+final class RailScrollState {
+    static let shared = RailScrollState()
+    var overviewOffset: CGFloat = 0
+    private init() {}
+}
+
 /// The rail-aligned session roster shown by the unified Perch surface.
 ///
 /// Live rows use the exact 24pt height and 6pt gap of the bezel tiles, in the
@@ -26,14 +41,30 @@ struct UnifiedOverviewView: View {
 
             Color.clear.frame(height: RailWindow.eyeGap)
 
-            VStack(spacing: RailWindow.tileGap) {
-                ForEach(rows) { row in
-                    if let file = row.slot.file {
-                        alignedRow(row, file: file)
-                            .frame(height: RailWindow.tileH)
+            // M-APP-7: the panel caps its own height (420pt); the roster scrolls
+            // inside that budget instead of clipping rows nobody can reach.
+            // Alignment with the cubes is exact while the content fits; shorter
+            // lists never scroll. Cube-to-row hover uses ids, not screen positions,
+            // so it stays correct at any scroll offset.
+            ScrollView(.vertical, showsIndicators: true) {
+                VStack(spacing: RailWindow.tileGap) {
+                    ForEach(rows) { row in
+                        if let file = row.slot.file {
+                            alignedRow(row, file: file)
+                                .frame(height: RailWindow.tileH)
+                        }
                     }
                 }
+                .background(
+                    GeometryReader { geo in
+                        Color.clear.preference(key: OverviewScrollOffsetKey.self,
+                                               value: -geo.frame(in: .named("overviewScroll")).minY)
+                    }
+                )
             }
+            .coordinateSpace(name: "overviewScroll")
+            .onPreferenceChange(OverviewScrollOffsetKey.self) { RailScrollState.shared.overviewOffset = $0 }
+            .scrollBounceBehavior(.basedOnSize)
 
             if !recentlyClosedRows.isEmpty, rows.count <= 7 {
                 recentlyClosed

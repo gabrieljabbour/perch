@@ -873,10 +873,12 @@ final class RailWindow {
             return records[i].id
         }
         // The expanded roster uses the exact same order and 30pt pitch as the
-        // rail. This is the core cube-to-row identity promise.
+        // rail. This is the core cube-to-row identity promise. The roster scrolls
+        // (M-APP-7), so translate the cursor through the live scroll offset —
+        // without this, scrolling makes hover and right-click target the wrong rows.
         let records = railRecords
-        let i = Int(dy / RailWindow.expandedRowH)
-        guard i < records.count else { return nil }
+        let i = Int((dy + RailScrollState.shared.overviewOffset) / RailWindow.expandedRowH)
+        guard i >= 0, i < records.count else { return nil }
         return records[i].id
     }
 
