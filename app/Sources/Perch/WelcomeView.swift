@@ -40,6 +40,10 @@ struct WelcomeView: View {
         }
         .frame(maxWidth: .infinity, alignment: .leading)
         .padding(.horizontal, 4)
+        // The island's silhouette ends in a rounded tip; nothing may ride the
+        // wall. This is what kept clipping the Done button at the bottom edge.
+        .padding(.top, 6)
+        .padding(.bottom, 26)
     }
 
     /// Page dots + the close button.
