@@ -886,7 +886,12 @@ class Emitter:
             pass
 
     def owns(self, session, agent):
-        """False if a registry file for this session belongs to another emitter."""
+        """False if a registry file for this session belongs to another emitter.
+
+        A present-but-unparseable file is NOT negotiable (M-ADP-8): it may belong
+        to a hook emitter caught mid-write, and the spec's derived-emitter rule is
+        to leave it alone. If it's junk, abandonment tiers clean it up UI-side.
+        """
         path = os.path.join(SESSIONS_DIR, "%s.json" % session)
         if not os.path.exists(path):
             return True
@@ -894,7 +899,7 @@ class Emitter:
             with open(path, errors="replace") as f:
                 existing = json.loads(f.read() or "{}")
         except Exception:
-            return True
+            return False
         other = existing.get("agent")
         return not other or other == agent
 
@@ -963,6 +968,11 @@ class Emitter:
     def timestamp_needs_correction(self, obs, tolerance=60):
         """Whether an older watcher wrote observation time instead of source time."""
         if not obs.mtime:
+            return False
+        # Sanitize like emit() (M-ADP-8b): harness-controlled ids must never be
+        # used raw as a filesystem path.
+        safe_ts_check = "".join(c for c in obs.session if c.isalnum() or c in "-_")
+        if not safe_ts_check or safe_ts_check != obs.session:
             return False
         path = os.path.join(SESSIONS_DIR, "%s.json" % obs.session)
         try:

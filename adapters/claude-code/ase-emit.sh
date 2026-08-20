@@ -54,8 +54,19 @@ ase_find_python() {
 PY="$(ase_find_python || true)"
 [ -n "$PY" ] || exit 0
 
+# M-ADP-4: the full hook payload (which can embed multi-MB prompts/tool_input) must
+# not travel via an environment variable — execve fails silently past kern.argmax and
+# the event vanishes. Carry it in a private tempfile instead; env only carries the
+# small values. Intentionally fail-open at every step: a bad tempdir must never break
+# the hook.
+PAYLOAD_FILE="$(mktemp "${TMPDIR:-/tmp}/perch-ase-payload.XXXXXX" 2>/dev/null || true)"
+if [ -n "$PAYLOAD_FILE" ]; then
+  printf '%s' "$STDIN_JSON" > "$PAYLOAD_FILE" 2>/dev/null || PAYLOAD_FILE=""
+fi
+
 HOOK_EVENT="$HOOK_EVENT" \
-STDIN_JSON="$STDIN_JSON" \
+ASE_PAYLOAD_FILE="$PAYLOAD_FILE" \
+STDIN_JSON="" \
 SOCK="$SOCK" \
 SESSIONS_DIR="$SESSIONS_DIR" \
 "$PY" - <<'PYEOF' 2>/dev/null || true
@@ -66,7 +77,16 @@ from datetime import datetime, timezone
 hook_event = os.environ.get("HOOK_EVENT", "")
 sock_path = os.environ["SOCK"]
 sessions_dir = os.environ["SESSIONS_DIR"]
-raw = os.environ.get("STDIN_JSON", "")
+raw = ""
+_payload_file = os.environ.get("ASE_PAYLOAD_FILE", "")
+if _payload_file:
+    try:
+        with open(_payload_file, errors="replace") as _fh:
+            raw = _fh.read()
+    except Exception:
+        raw = ""
+if not raw:
+    raw = os.environ.get("STDIN_JSON", "")
 
 try:
     payload = json.loads(raw) if raw.strip() else {}
@@ -282,5 +302,6 @@ try:
 except Exception:
     pass
 PYEOF
+[ -n "$PAYLOAD_FILE" ] && rm -f "$PAYLOAD_FILE" 2>/dev/null || true
 
 exit 0
