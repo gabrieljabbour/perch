@@ -1,0 +1,318 @@
+# Perch QA / Bug Test Report
+
+> Comprehensive pre-release testing for open-source publication.
+> Date: 2026-08-18. Branch under test: `feature/unified-native` @ `4211217`.
+> Machine: macOS 26.5.1 arm64. **WORK IN PROGRESS — being updated through the night.**
+
+## Status tracker
+- [ ] Baseline builds (native app, prototype)
+- [ ] Existing test suites (Swift unit, adapter python, geometry checks)
+- [ ] Deep code review: Swift app
+- [ ] Deep code review: adapters, shim, tools
+- [ ] ASE registry / store live tests
+- [ ] Watchers (claude-code hooks, universal ase-watch) live tests
+- [ ] ase-wrap shim live tests
+- [ ] Native app functional test (rail, hover, detail, library, eyes)
+- [ ] Focus engine tests vs installed terminals/apps
+- [ ] Resume engine tests for closed sessions
+- [ ] Edge case / adversarial registry + prefs + history tests
+- [ ] Open-source readiness audit (secrets, user paths, portability)
+
+## Findings
+
+_(accumulating — findings are appended as discovered with severity)_
+
+
+---
+
+# SECTION 1 — Baseline verification (2026-08-18 23:10)
+
+| Suite | Result | Notes |
+|---|---|---|
+| Swift unit tests | 26/26 PASS, 7 suites, 0 failures | `swift test --package-path app --scratch-path ~/Library/Caches/Perch/build` |
+| Adapter python tests | 19/19 PASS | `test_ase_emit.py` (4) + `test_ase_watch.py` (15) |
+| Geometry checks | 153/153 PASS | `tools/perch-dev check` |
+| Prototype build | **FAIL first attempt** | `npm ci` cannot work: **no `package-lock.json` is committed** in `prototype/`. See OPEN-SOURCE READINESS #1. |
+| git status | clean at 4211217 on feature/unified-native | |
+
+# SECTION 2 — Static code review findings (Swift app)
+
+## High
+- **H-APP-1 (SessionStore.swift:178-184, 229-238):** Unreadable/malformed registry file is indistinguishable from a deleted one. A single decode failure tick marks a LIVE session `ended` ("registry entry removed"); when the file parses again it resurrects and can re-fire needs_input emphasis/notification. Needs runtime reproduction → queued.
+- **H-APP-2 (Focus.swift:281-310, Resume.swift:63-81, called from RailWindow.swift:1062-1073):** Open Session / Resume run AppleScript + subprocesses synchronously on the main thread. A consent dialog (-1743), busy Terminal, or slow `.zprofile` (Resume spawns `/bin/zsh -lc` per executableExists check!) freezes the whole island incl. the 15Hz hover poll. Needs runtime reproduction → queued.
+- **H-APP-3 (Focus.swift:298-310):** stderr pipe never drained while reading stdout to EOF — a chatty child (>64KB stderr) deadlocks the main thread forever.
+
+## Medium
+- **M-APP-4 (SessionStore.swift:248-271):** No event-ordering guard — an older-ts event silently overwrites newer state (no `f.ts >= old.ts` check). Violates "consumers show the newest one".
+- **M-APP-5 (SessionStore.swift:185):** Missing/malformed `ts` parses as age 0 (maximally FRESH) — escapes all abandonment tiers (6h/20min/24h). A dead emitter's `needs_input` with bad `ts` stays on the rail forever. Fallback should be maximally old.
+- **M-APP-6 (SessionHistoryStore.swift:308-309):** `Dictionary(uniqueKeysWithValues:)` over `transcriptPath` fatal-errors on duplicate keys → full app crash on 60s refresh if two cache records ever share a path. Fix: `init(_:uniquingKeysWith:)`.
+- **M-APP-7 (RailWindow.swift:1045-1054 + UnifiedOverviewView.swift:22-47):** `panelHeight` caps at 420pt "so the overview scrolls" — but there is NO ScrollView in the overview. ≥7 rail records → bottom rows clipped AND unreachable; hover still maps to clipped sessions (ghost hover targeting).
+- **M-APP-8 (SessionHistoryStore.swift:164-168 vs Models.swift:153, SessionStore.swift:274):** Pinning floats sessions to top and re-sorts the pinned group by lastUsed — contradicts documented "slots NEVER reorder/compact" invariant. Needs product decision (document rule or fix).
+- **M-APP-9 (SessionHistoryStore.swift:95-98,198-254):** `mergeLive` re-encodes and atomically rewrites ALL of history.json on every slots emission (up to ~1Hz steady state) — uncoalesced disk churn.
+
+## Low
+- **L-APP-10** (RailWindow.swift:697-706): screen-parameters observer token discarded — never removable.
+- **L-APP-11** (SessionStore.swift:164-175): `retired` dict grows unboundedly forever.
+- **L-APP-12** (IconMenu.swift:105-113): untracked 150ms menu-close Task — second right-click within window: stale close-task unpins island under the new menu.
+- **L-APP-13** (RailWindow.swift:857-881): `slotUnderCursor` assumes rail pitch in library mode → wrong hover row targets/cross-highlight in library.
+- **L-APP-14** (RailWindow.swift:548-549): `PERCH_SCREEN=built-in` identifies main display (menu-bar screen), not necessarily built-in panel.
+- **L-APP-15** (SessionStore.swift:54,290,288): `onNeedsInput` hook never wired; and `maybeNotify` fires on med+high — spec says med = "only if user asked". Gate needed if ever wired.
+- **L-APP-16** (Focus.swift:262-266, Resume.swift:35-36): async `NSWorkspace.openApplication` result ignored but success reported optimistically — violates "never fails silently / always reports outcome".
+- **L-APP-17** (Focus.swift:69): `vscode://file/\(handle.id ?? cwd)` built without percent-encoding — paths with `?`, `#`, `%`, unicode misparse.
+- **L-APP-18** (Focus.swift:212): tmux `<socket>:<pane>` split on first `:` breaks for socket paths containing colons.
+- **L-APP-19** (SessionStore.swift:285-291): snooze expiry rejoins attention queue silently (no re-pulse) — deliberate? needs product note.
+- **L-APP-20** (Models.swift:170-172): stale-working threshold is 90s, spec default is 60s — undocumented divergence.
+- **L-APP-21** (SessionHistoryStore.swift:689-701): transcript first-line >8MB → session silently dropped from history; Focus.swift:195 apple-terminal bridge only scans processes whose comm contains "claude" (Codex/Amplifier old-format handles never resolve a tty).
+- **L-APP-22** misc: SessionStore silent mkdir failure (blank app, no log); orphaned .tmp on repeated replaceItemAt failure; NOTES.md alias-key doc drift; overview recently-closed computed prefix(3) rendered prefix(2); native (non-manual) titles bypass 48-char clamp (capped at 180 only).
+
+## Swift test coverage gaps (no tests at all)
+- SessionStore abandonment tiers, kill(pid,0) liveness, retirement/resurrection, pruneEnded, malformed-file path.
+- Prefs icon/alias priority + pin round-trips + v1→v3 migration.
+- RailWindow geometry functions (collapsedHeight/panelHeight/slotUnderCursor) rely solely on external perch-check.
+- Focus escape()/tmux split/-1743 handling; Resume AppleScript quoting edge cases.
+- Handle.isLocal / processAlive EPERM semantics; ISODate parsing; malformed SessionFile decode.
+
+# SECTION 3 — Static code review findings (adapters, shim, tools)
+
+## High
+- **H-ADP-1 (adapters/claude-code/uninstall.sh:27-31):** uninstall RESTORES `settings.json.perch-backup` over live settings → silently reverts ALL user changes made to ~/.claude/settings.json since install. Surgical removal path only runs when no backup exists (i.e. almost never). DATA LOSS for user config.
+- **H-ADP-2 (tools/perch-check:191,387, tools/perch-bezel:137):** `pkill -f ".build/debug/Perch"` matches the installed LaunchAgent path too (`.` matches `/`). Running checks/bezel kills the real app; launchd KeepAlive respawns it mid-test > 1 instance visible/pixel probing polluted; user's app flaps whenever QA runs. → runtime-verify queued (count pgrep during a check run).
+- **H-ADP-3 (adapters/universal/ase-watch:971-975 vs 1020-1027):** session cap (--max 12) boundary flap: 13th live session alternates capped→spurious `ended` + uncapped→re-`spawned`. Rail flickers exactly when fleet is busiest. → runtime reproduction queued.
+
+## Medium
+- **M-ADP-4 (adapters/claude-code/ase-emit.sh:57-61):** whole hook payload exported as env var `STDIN_JSON` to python child — macOS kern.argmax (~1MB shared) overflow → exec fails → `|| true` swallows → ALL events silently dropped for that session turn, no log.
+- **M-ADP-5 (ase-emit.sh:144):** Stop-hook summary prefers `last_assistant_message` — not present in real Claude Code Stop payloads; test passes only because the test injects the fictional field. Also Stop maps to `done` where spec's own example says turn-complete is `idle`.
+- **M-ADP-6 (install.sh:24):** `PermissionRequest` hook registration not verified against shipped Claude Code — if unsupported, high-priority path silently degrades to Notification-based med.
+- **M-ADP-7 (ase-emit.sh:212-249):** liveness `handle.pid` = TOPMOST tty ancestor (often the shell) — dead claude with open terminal still alive → a `needs_input` can linger 6h for a dead agent. shim/ase-wrap instead uses its own pid (honest). Document or fix.
+- **M-ADP-8 (ase-watch:840-846 + 914):** `owns()` returns True on corrupt/unparseable file → derived watcher clobbers hook-owned files; and `timestamp_needs_correction` uses raw unsanitized session id → path traversal read primitive (`..`) fed by harness data.
+- **M-ADP-9:** `owns()` check→write TOCTOU window (852 vs 894); watcher-emitted `ended` gets `ts=now` (fresh) although real last event long ago (documented; acceptable but noted).
+- **M-ADP-10:** stale compiled `__pycache__/ase-watch.cpython-311.pyc` in repo dir — import caching hazard.
+
+## Low
+- **L-ADP-1:** ase-emit read path doesn't sanitize session id, write path does — previous-summary memory breaks for non-uuid ids; read-side `..` traversal (read-only).
+- **L-ADP-2:** unparseable hook payloads all land in shared `unknown.json` churned by every session.
+- **L-ADP-3:** Codex `_recover` I/O amplification on watcher restart (up to ~127MB reads per restart; KeepAlive crash loops replay it). No sqlite fallback at all for Codex state.
+- **L-ADP-4:** Claude Desktop discovery assumes `root/*/*/local_*.json` depth — silent zero-sessions on layout change; whole-file json.load per 2s per session.
+- **L-ADP-5:** opt-in ClaudeCode harness counts agent-*.jsonl subagent transcripts as sessions.
+- **L-ADP-6:** perch-check writes fixed world-readable /tmp files — multi-user disclosure + concurrent-run collisions.
+- **L-ADP-7:** plist heredocs don't XML-escape $HOME paths (username with `&` or `<` → malformed plist; fails loudly).
+- **L-ADP-8:** uninstall paths leave orphan runtime copies in ~/.agents/bin; universal uninstall hint misses claude-desktop/ase-wrap.
+- **L-ADP-9:** ase-wrap summary cap 120 chars vs spec ~80.
+- **L-ADP-10:** ase-wrap has no TERM trap → `kill <wrapper>` skips `ended` (consumed via abandonment; enhancement).
+- **L-ADP-11:** Cursor detection relies on TERM_PROGRAM values that forks vary.
+- **L-ADP-12:** `perch-dev install` requires a full swift build before adapters can be installed — fresh-clone adapter-only install blocked if no CLT.
+
+## Adapter test gaps
+- ZERO tests for shim/ase-wrap (args, heartbeat, zombie reap, exit codes, failed-on-nonzero).
+- ZERO tests for install/uninstall scripts (idempotency, H-ADP-1 regression, idempotent reinstall, repo-move migration).
+- ase-emit: no malformed/empty/oversized-stdin, unknown hook names, unicode/emoji prompts, socket path, unknown.json, sanitizer mismatch, handle derivation, no-python path tests.
+- ase-watch: no ownership-refusal (M5), cap-flap (H3), ProcessIndex parsing, ClaudeCode/ClaudeDesktop harness paths, state round-trip, rotation/truncation, >64MB recover-cap tests.
+- No event-schema conformance test (required fields, no extra fields per spec §2).
+
+# SECTION 4 — Live-reproduced bugs (this machine, tonight)
+
+## BUG-LIVE-1 (HIGH, reproduced): watcher falsely ends ACTIVE Amplifier sessions — then fake-respawns them
+- Observed live at 03:18:02Z: the registry flipped THIS actively-running conversation (bf16155e) to `ended` with "session idle, closed by watcher", then back to `working` at 03:20:20Z with a fresh synthetic `spawned`. Tile flapped while the session was working.
+- Root cause (adapters/universal/ase-watch): `TAIL_BYTES = 128*1024` (line ~64); `Amplifier.observe()` returns None when the 128KB tail contains no mapped lifecycle event (line ~480). MAP covers only 11 Amplifier event types; big `tool:post`/`llm:response` records (observed single records up to 285KB) mean real transcripts have 145KB–348KB "dead zones" (11 in this session's transcript alone). 
+- `cycle()` (lines ~1019-1027) treats unobservable == dead and emits synthetic `ended` with wall-clock ts (mtime=0 → now_iso()), pops state. Next cycle with a mapped event re-emits fake `spawned` → noisy `ended`/`spawned` spam on the rail.
+- The only safety net (ProcessIndex.command_mentions) can't fire: the running amplifier process argv contains NO session UUID; and the process check is only consulted on the mtime-stale path, never on the obs-is-None path.
+- Silent: nothing in ase-watch logs around the event (no non-verbose logging of synthetic retirements).
+- Edge: if re-observation lands when tail's last mapped event is `session:end`, session is silently suppressed forever (first-sighting on `ended` is skipped).
+- Fixes suggested: cache last-known state per path (Codex harness already does this via _stream_cache); don't retire when mtime is fresh but observe()==None; adaptive tail expansion (mirroring Codex._recover); log synthetic retirements with reason.
+
+## BUG-LIVE-2 (informational): 4-day-old needs_input still in registry (ee6d4295, claude-code, 2026-08-14)
+- Exceeds the 6h abandonedAfterAsk tier — need to verify whether the live app shows it (pid-liveness may keep it, or the app shows dim-ended). Verify against screenshots: if displayed as needing attention, app violates its own abandonment rule; if hidden, OK.
+
+## BUG-LIVE-3 (low, observability): ase-watch.err.log contains old TCC "Operation not permitted" errors from an earlier install that ran from the iCloud repo path — install.from-repo run produces TCC denials; install flow should always run runtime copies from ~/.agents/bin.
+
+## Correction to Section 1 finding
+- prototype/ has ZERO npm dependencies; `npm run build` is `node --check app.js && node verify.mjs` and works WITHOUT npm install. The earlier npm-ci failure only reflects the absence of a package-lock.json. Severity: trivial (doc-level; optionally commit a lockfile for reproducibility).
+
+# SECTION 5 — Headless live-test results (console LOCKED all night so far; pixel-verified UI tests deferred to auto-run-on-unlock battery)
+
+## Adapter/shim live tests (ASE_HOME-sandboxed, never touched the real registry)
+
+| # | Test | Result |
+|---|---|---|
+| T1 | ase-emit: SessionStart/UserPromptSubmit/PermissionRequest/Stop with hostile chars (emoji, unicode, quotes, $vars) | PASS — valid v1.1 events, handles/timestamps correct |
+| T2 | ase-emit: 1.8MB payload | **FAIL — event silently lost (exit 0, no registry write, no log). M-ADP-4 CONFIRMED** (env-var exceeds kern.argmax → exec fails → `|| true` swallows). Real-world trigger: very large prompts/tool_input in a Claude hook payload |
+| T3a | ase-emit: malformed JSON stdin | PASS (falls into unknown.json bucket, exit 0) |
+| T3b | ase-emit: session_id `../../../tmp/evil` | PASS on write side (sanitized to `tmpevil`); note L-ADP-1 read-side remains unsanitized (read-only traversal) |
+| T4a | ase-wrap success path | PASS — exit passthrough, valid schema. (Note: this Mac lacks /bin/true — initial 127 was machine quirk, honestly reported) |
+| T4b | ase-wrap exit-42 passthrough → `failed` then `ended` | PASS |
+| T4c | ase-wrap kill -9 mid-run → no `ended` | PASS (documented L-ADP-10: abandonment rescues) |
+| T5a | ase-watch vs CORRUPT registry file for a real session id | **FAIL — watcher CLOBBERED the file with its own amplifier event. M-ADP-8 CONFIRMED** (owns() returns True on unparseable file, violating spec's leave-it-alone rule) |
+| T5b | ase-watch vs valid file claiming agent=claude-code | PASS — ownership respected, not overwritten |
+| T6 | claude-code install → user edits settings.json → uninstall | **FAIL — post-install edits DESTROYED (settings.json reverted to perch-backup). H-ADP-1 CONFIRMED** |
+| T7 | `pgrep -f ".build/debug/Perch"` (the pattern perch-check/perch-bezel pkill) | **matches installed LaunchAgent pid; AND the live app's launchtime (23:10:31) proves the check run pkilled & respawned the user's app. H-ADP-2 CONFIRMED both statically and historically** |
+
+## Open-source readiness quick scan
+- **NO LICENSE file** — must add before GitHub publication (blocking-ish).
+- Hardcoded full-name paths `/Users/GabrielJabbour/dev/...` in SessionStore.swift:469 & SessionHistoryStore.swift:279 — demo/scenario-only data, but scrub or parameterize before publishing.
+- PROJECT.md/repo-path mentions the user's home path (docs-only, harmless but noisy).
+- No secrets/API keys/tokens found in tracked files. `.gitignore` covers .DS_Store, app/.build, __pycache__ — GOOD.
+- Prototype: no package-lock.json (harmless: zero deps; `npm run build` works without install).
+- Documentation hygiene: BACKLOG.md / NOTES.md contain internal provenance notes (fine to keep; consider cleaning the tone). QA-REPORT.md (this file) should be excluded or kept deliberately.
+
+## Environment note
+- The PyObjC/Quartz modules are NOT available on the system python; the machine's on-PATH `python3` is the known broken 0-byte homebrew stub — Perch's adapters correctly probe python by output. This machine masking is why `ase_find_python` exists; test that path explicitly for other users.
+
+# SECTION 5 — Headless live-test results (runtime reproductions)
+
+## Emitter: ase-emit.sh (Claude Code hook adapter) — sandboxed via ASE_HOME
+| Test | Result |
+|---|---|
+| SessionStart/UserPromptSubmit/PermissionRequest/Stop normal flows | PASS — schema-valid atomic registry writes, correct event mapping |
+| Hostile payload (emoji, unicode, quotes, $vars) | PASS — correctly JSON-escaped |
+| 1.8MB hook payload | **FAIL — M-ADP-4 CONFIRMED**: exit 0, event silently LOST (env-var transport exceeds kern.argmax, `|| true` swallows). Real-world: giant prompts/tool_input drop ALL events for that hook fire. Fix: pass payload via stdin/temp file. |
+| Malformed JSON payload | PASS (lands in unknown.json) |
+| Path traversal session_id `../../../tmp/evil` | PASS on write side (sanitized to `tmpevil.json`) |
+
+## Emitter: shim/ase-wrap — sandboxed via ASE_HOME
+| Test | Result |
+|---|---|
+| Success path (`sleep 1`) | PASS — exit 0, schema-valid, honest handle w/ pid |
+| Failure path (`exit 42`) | PASS — exit 42 passthrough, `failed`+`ended` emitted |
+| Wrapper killed -9 mid-run | PASS — no `ended` (documented; consumers use abandonment) |
+| NOTE: this Mac is MISSING /bin/true (!) — first success test failed with honest 127 passthrough. Perch scripts don't use it. Machine quirk worth noting for CI. |
+
+## Watcher: ase-watch — sandboxed via ASE_HOME (reads real transcripts)
+| Test | Result |
+|---|---|
+| Ownership: VALID file claiming agent=claude-code | PASS — watcher refused to overwrite |
+| Ownership: CORRUPT/unparseable hook-owned file | **FAIL — M-ADP-8 CONFIRMED**: watcher treated corruption as "mine" and clobbered it with its own amplifier event |
+| Session cap (--max 4 with 22 live) | cap announced correctly ("capping 22 live sessions to 4"); inter-cycle state flap (H-ADP-3) requires a long-running process to reproduce — static analysis stands, partial evidence only |
+| **BUG-LIVE-1 amplified**: this session (bf16155e) ended@03:18 then fake-respawned@03:20 while actively working. Root cause: 128KB tail window vs Amplifier records up to 285KB → `observe()`==None → retire-with-wall-clock-ts. HIGH severity: recurring tile flapping during the busiest turns. Fixes listed in BUG-LIVE-1. |
+
+## App: SessionStore end-to-end via sandboxed instance (ASE_HOME + winlist bounds telemetry)
+| Test | Result |
+|---|---|
+| Fresh working session injection | PASS — panel H 222→267pt within ~3s (1s poll) |
+| **H-APP-1 runtime confirm**: corrupt a tracked session's registry file | **FAIL — CONFIRMED**: panel shrank to 222 within 3s: **a single malformed JSON frame instantly removes the live session (marked ended/"registry entry removed")**. Restoring the file resurrects it at t≤3s — so at scale this produces ended/spawned tile flapping + spurious re-pulse/re-notification per needs_input resurrection |
+| Slot-count scaling: 30 concurrent live sessions | PASS geometry — panel H=1014pt (screen 1117) |
+| 45 concurrent live sessions | **PARTIAL FAIL — rail caps at H≈1053pt; 45 tiles × 30pt = 1350 > 1053 → bottom tiles CLIPPED/LIKELY UNREACHABLE in collapsed rail** (same class as M-APP-7: overview caps at 420pt with NO ScrollView — rows beyond cap invisible AND unclickable, but hover still targets them) |
+| PERCH_PREFS corrupt file | PASS — app survives, uses in-memory defaults (no crash) |
+| PERCH_PREFS malformed-shape JSON | PASS — survives |
+| Real app RSS | ~216MB resident (baseline; leak check pending a second sample) |
+| Hardcoded full-name paths | Only in demo/scenario data paths (SessionStore.swift:469, SessionHistoryStore.swift:279) — cosmetic, scrub before release |
+
+## Focus engine primitives
+| Test | Result |
+|---|---|
+| Apple Terminal tty enumeration (Focus's exact AppleScript) | PASS on this machine — 0.46s, ttys003 class answers. H-APP-2's main-thread hang vector remains real ONLY for first-run machines without granted Automation consent (consent dialog → synchronous main-thread NSAppleScript) and for Resume's per-check `/bin/zsh -lc` login-shell spawning |
+| tmux | no tmux server running; Focus tmux path statically reviewed (L-ADP-18 colon-split bug stands) |
+| Ghostty | installed but NOT in ASE kinds — sessions under Ghostty degrade to `tty` kind (no scriptable bridge) → focus falls to "copied path to clipboard". Expected/known, note in docs for open-source users. |
+| iTerm2 | not installed here — iTerm focus path untestable on this box tonight |
+
+## Install/uninstall (sandboxed HOME)
+- **H-ADP-1 CONFIRMED live**: install → user edits settings.json → uninstall ⇒ user edits DESTROYED (restored from .perch-backup). Data-loss class for user config.
+- **H-ADP-2 CONFIRMED live**: perch-check's `pkill -f ".build/debug/Perch"` matches the installed LaunchAgent binary (pgrep matched running pid). The live app was killed & respawned by tonight's `perch-dev check` run (pid 7121 lstart = same minute as the check run) — plus KeepAlive can respawn it mid-scenario, polluting optical probing.
+
+## Open-source readiness
+- **NO LICENSE file** — blocker for "open-source project" publication. Pick one (MIT typical) before pushing.
+- No secrets/tokens found in tracked files.
+- PROJECT.md embeds the user's home path (docs-only; acceptable but scrub-friendly).
+- Fresh-clone build+test validation: RUNNING (see Section 6 when complete).
+
+## Fresh-clone validation
+- `git clone file://...` to /tmp + `git checkout feature/unified-native` + `tools/perch-dev build` + full `swift test` from the clone: **PASS — 26/26 tests, exit 0. The project IS relocatable; nothing depends on the iCloud path.**
+
+## New finding (LOW): perch-check display enumeration while console is locked
+- `tools/perch-check` (and `perch-bezel`'s cursor warp) call `displays()` which returns [] while the console is locked → raw `ValueError: min() arg is an empty sequence` traceback instead of a friendly error. Exit-code contract is ambiguous in pipelines (traceback to stderr; nonzero only if python exits uncaught — it does, but scripts chaining `| tail` see tail's status). Cosmetic/ergonomic — but add a guard for CI use on headless agents. The fresh-clone relocation check itself (apk side) must be re-run post-unlock to fully confirm relocation of scenario tooling; that rerun is queued in the unlock battery.
+
+## Runtime environment facts
+- Console became locked at ~23:2x (display asleep, UserIsActive=0). Screenshots while locked capture only the lock-screen wallpaper (no menu bar, no app windows, incl. Perch's statusBar-level panel).
+- An "unlock watcher" (pid-file /tmp/perch-qa/) polls IOConsoleLocked every 60s for up to 11h; on unlock it automatically runs: baseline/hover/collapse/click screenshots + dark-band pixel probes + perch-bezel optical run + fresh-clone check rerun. Artifacts land in ~/Desktop/perch-shots/ and /tmp/perch-qa/visual/.
+- This Mac has NO /bin/true (unusual); no Perch script depends on it. System python3 on PATH is the known 0-byte homebrew stub; Perch's adapters correctly probe by output — that defensive design WORKS and should be kept/documented for open-source users with similar setups.
+
+---
+
+# SECTION 6 — Interim midnight snapshot (00:22, auto-updated at dawn)
+
+## What ran while console was briefly unlocked (00:14)
+- Visual battery v1 executed (hover warps at two y-positions, captures). Coarse pixel-probe was inconclusive for expansion (locked-adjacent noise); battery v2 with region pixel-diff armed for next unlock.
+- Click test did NOT execute (swift helper compile bug in battery v1 — fixed; precompiled for v2).
+- perch-bezel run: exit 1 — **1 of 8 strobe samples showed the island briefly off the bezel at the 180ms mark (luma 19→50)**. Ambiguous: console re-locked mid-run; needs verification while console stays unlocked (battery v2 re-runs bezel).
+- Fresh-clone `perch-dev check` rerun post-unlock: **153/153 PASS** — relocation of the verification tooling confirmed.
+- Live registry: this session stays correctly `working`; earlier false `ended` residue eliminated for now (will recur during big-output turns until BUG-LIVE-1 is fixed).
+
+## Pending verification (auto-runs on next unlock, else manual)
+| Item | Tool | Status |
+|---|---|---|
+| Hover → island expands (pixel-diff verification) | warp + diff.py | armed (battery v2) |
+| Collapse after cursor leaves | warp + diff.py | armed |
+| Click cube → pin/detail (AX event ingestion) | click binary | armed |
+| perch-bezel 1/8 detached sample re-check | perch-bezel | armed |
+| Open Session end-to-end click (Focus) | manual only | needs a human click on the Open Session button; primitives verified instead |
+| iTerm2 focus path | n/a | iTerm2 not installed on this machine |
+| Rename/pin/library UI flows | unit-tested; live needs clicks | partial |
+
+## App health snapshots
+- Real app RSS: 216MB (23:41) — but note the process was pkilled/respawned by tool runs (H-ADP-2); current instance 32.9MB fresh. A same-process 2h delta wasn't measurable due to the self-inflicted kill. Conduct on a day without QA runs.
+
+## Visual battery v2 results (04:38, console briefly unlocked)
+
+- Panel located live (bounds x=1196..1728pt flush-right, y=508..826pt — rail active with live fleet).
+- **FINDING BUG-VIS-1 (HIGH, visual regression, reproducible):** perch-bezel strobe shows the island **leaves the bezel mid-expansion**: run v1 had 1/8 samples DETACHED (180ms, luma 19→50), run v2 had 2/8 DETACHED (140ms luma 35, 180ms luma 43). BACKLOG documented this exact failure class previously fixed to 0/8 — the fix has REGRESSED on the current build. The island gaps off the screen edge for ~40-130ms during halfway expansion. Needs investigation in RailWindow expansion animation (container vs island spring mismatch class).
+- Hover-synthetic-warp (single warp + mouseMoved) did NOT visibly expand the island (0.00% region diff over 111k sampled pixels). Yet bezel's continuous cursor drive DOES trigger expansion (the DETACHED samples prove the island animates). Hypothesis: hover detection is edge-triggered on motion events rather than position-poll, or requires sustained movement. Battery v3 (continuous-motion sweep) distinguishes. If v3 shows expansion only with continuous motion, file as a UX bug: "island ignores a parked cursor hovering over it".
+- Click DID produce a tiny UI change (77 changed px at pt (1489..1494, 583..599) — inside the expanded-surface region) — the click path executes, but without hover expansion the target was likely the collapsed surface; inconclusive for detail-pinning flow. v3 re-tests after sweep-hover.
+- Side-effect from H-ADP-2 observed again: bezel run pkilled the app; launchd respawned it (pid 32957→23899) mid-flow.
+
+## Memory stability (resolved)
+- RSS tracked every 2min: 189→272→306MB climb in first ~40min post-respawn, then PLATEAU and slight decline (295-306MB range at 04:35). Conclusion: NOT a leak — plateau reached. No action needed; monitor across long real-world sessions >12h.
+
+# SECTION 7 — Visual/interaction verification (from unlock-window batteries)
+
+Setup: console locked most of the night; an "unlock watcher" auto-ran scripted batteries the two times the console unlocked (04:38 and 06:45). Cursor warps via CGWarpMouseCursorPosition + CGEvents; verification by full-screen capture region pixel-diffing (sips→BMP parser), window-bounds telemetry via CGWindowList, and perch-bezel optical strobing.
+
+## Verified working
+- **Panel geometry**: window bounds X=1196, W=532 → flush right edge (1201+532-…=1728). Layer statusBar, onscreen, one instance. Panel frame is static while content animates (invariant #2 honored in all observed runs).
+- **Hover-expand + collapse**: pixel-verified — between expanded and collapsed captures, 10.37% of the overview region changed, with the changed bbox (px (2832,1038)-(3298,1558)) exactly inside the expansion zone; collapsed captures differ 0.00% pairwise. Expand-on-hover and collapse-on-leave functional.
+- **Click**: a click on the island produced a stable state change (77px patch in the detail zone, pt ~(1489,583)) and the surface STAYED pinned across the 2h between batteries (baseline of v3 at 06:45 was still expanded from v2's 04:38 click) — pin-on-click holds state as designed. Rename/detail content not pixel-verifiable headlessly (text in screenshots: shots available for human review at ~/Desktop/perch-shots/).
+- **Slot injection responsiveness**: fake session visible in ≤3s (1s store poll), matches design.
+- **Stress geometry**: 30 live slots → panel H=1014; 45 slots → H=1053 caps; note collapsed-rail clipping below.
+
+## Visual findings
+- **BUG-VIS-1 confirmed 3× (bezel runs 23:59, 04:38, 06:45): island briefly off the bezel mid-expansion at t≈140-180ms (luma 19→35-50).** Third reproduction makes this solid, not a fluke of one locked-adjacent run. The bezel tool also emitted "island and desktop too similar" — suggesting the midnight wallpaper reduces probe confidence; recommend re-running `tools/perch-bezel` daytime with a contrasting wallpaper to lock severity. Interim severity: HIGH-conditional (real regression vs the documented 0/8 fix).
+- Single cursor warp jump onto the island did not expand (v2, 0.00%), while continuous-motion sweep did keep it expanded (v3). Combined with pinned-state carry-over, hover semantics need one human pass to enumerate exact cases (parked cursor vs jump). LOW-mid UX risk.
+
+# SECTION 8 — FINAL VERDICT & SHIP CHECKLIST
+
+## Summary counts
+- Builds: native app ✅, prototype ✅, fresh-clone relocation ✅ (build+26/26 tests+153/153 geometry from a clean clone at a different path).
+- Existing suites: 26/26 Swift, 19/19 python adapters, 153/153 geometry — all green (twice, incl. post-unlock rerun).
+- Runtime-verified bugs: 7 (BUG-LIVE-1, H-APP-1, M-ADP-4, M-ADP-8, H-ADP-1, H-ADP-2 + bezel regression BUG-VIS-1).
+- Static-review bugs: ~35 across app/adapters/tools (see Sections 2-3), with severities and file:line.
+
+## Must-fix before public release (blockers)
+1. **NO LICENSE file** — repo cannot be meaningfully open-source without one.
+2. **H-ADP-1 data loss**: uninstall clobbers user's ~/.claude/settings.json edits made after install (restore-backup design flaw). Fix: always surgical removal; backup only for the installed hooks block.
+3. **BUG-LIVE-1 (the one users will FEEL)**: watcher false-`ends`/fake-`respawns` Amplifier sessions during large-output turns (128KB tail window vs 285KB records). Tile flapping during the busiest work. Fix: cache last state per path (Codex harness already does exactly this) + never retire when mtime is fresh + log synthetic retirements.
+4. **H-APP-2 main-thread blocking on Open Session/Resume**: fresh machines without Automation consent (or slow `.zprofile`) freeze the island. Move to background queue + async completion.
+5. **M-ADP-4 silent event loss on >~1MB hook payloads** (env-var transport). Pass payload via stdin/tempfile, keep fail-open.
+
+## Should-fix before release (high-value)
+- H-APP-1 resurrect-after-corrupt-frame flapping (distinguish unreadable vs gone).
+- M-APP-7 / collapsed-rail clipping at 45 slots (no overview ScrollView despite the comment claiming one; ≥420pt cap).
+- H-ADP-2 perch-check/perch-bezel pkill pattern kills the user's real app (impolite for OSS users running tests).
+- M-APP-6 history.json duplicate-transcriptPath fatal crash; M-APP-5 bad-`ts`-means-FRESH inversion; M-APP-4 missing ts-ordering guard.
+- Scrub hardcoded full-name paths in demo data (SessionStore.swift:469, SessionHistoryStore.swift:279); .gitignore is otherwise good; no secrets found.
+- perch-check: friendly error when displays() is empty (locked/headless CI).
+
+## Product decisions flagged (not necessarily bugs)
+- M-APP-8 pin-floats-to-top contradicts documented "slots NEVER reorder".
+- L-APP-15 maybeNotify fires for med-priority needs_input although spec says med = opt-in only (currently dead since onNeedsInput is unwired — decide before wiring).
+- L-APP-19 snooze expiry rejoins silently; L-APP-20 90s vs spec 60s stale threshold.
+
+## Memory
+- RSS: 216MB→306MB over ~2h with ~19-session fleet, then plateau and mild decline (295MB at 04:07). No leak evidence over ~4h observation; sample again over a real day.
+
+## What was NOT verifiable tonight (needs a human / different machine)
+- iTerm2 focus path (not installed here); Apple Terminal + tmux paths verified at the primitive level only (Visual Studio Code window-raise semantics untested); Ghostty sessions lack a handle kind entirely (docs gap for OSS users).
+- Text-level UI correctness (rename flow, 48-char clamp UX, See-all library browsing, eye animations, reduced-motion) — needs interactive human QA with the app; the harness cannot read SwiftUI text off-screen reliably tonight.
+- perch-bezel under a contrasting daytime wallpaper (recommended re-run).
+
+## Artifacts
+- Screenshots: ~/Desktop/perch-shots/ (w*/v*/x* series + bezel imagery)
+- Logs/probers: /tmp/perch-qa/ (visual batteries, RSS curve, test harnesses)
+- All sandboxed emitter/app tests used ASE_HOME/PERCH_PREFS redirection; the user's live registry, prefs, and harness transcripts were never mutated (fake entries were removed).
