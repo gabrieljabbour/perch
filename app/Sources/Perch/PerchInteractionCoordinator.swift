@@ -18,11 +18,13 @@ final class PerchInteractionCoordinator: ObservableObject {
         case library
         case libraryDetail(SessionID)
         case libraryRename(SessionID)
+        /// The first-run greeting: a pinned surface with no session behind it.
+        case welcome
 
         var isPinned: Bool {
             switch self {
             case .pinnedOverview, .pinnedDetail, .rename,
-                 .library, .libraryDetail, .libraryRename:
+                 .library, .libraryDetail, .libraryRename, .welcome:
                 return true
             case .collapsed, .transientOverview:
                 return false
@@ -34,7 +36,7 @@ final class PerchInteractionCoordinator: ObservableObject {
             case let .pinnedDetail(sessionID), let .rename(sessionID),
                  let .libraryDetail(sessionID), let .libraryRename(sessionID):
                 return sessionID
-            case .collapsed, .transientOverview, .pinnedOverview, .library:
+            case .collapsed, .transientOverview, .pinnedOverview, .library, .welcome:
                 return nil
             }
         }
@@ -52,6 +54,7 @@ final class PerchInteractionCoordinator: ObservableObject {
         case finishRename
         case collapse
         case escape
+        case showWelcome
     }
 
     @Published private(set) var state: State
@@ -81,6 +84,7 @@ final class PerchInteractionCoordinator: ObservableObject {
     @discardableResult func finishRename() -> Bool { send(.finishRename) }
     @discardableResult func collapse() -> Bool { send(.collapse) }
     @discardableResult func escape() -> Bool { send(.escape) }
+    @discardableResult func showWelcome() -> Bool { send(.showWelcome) }
 
     /// Pure reducer used by both the coordinator and focused transition tests.
     /// nil means the event is illegal in the supplied state. Legal no-ops are
@@ -106,9 +110,12 @@ final class PerchInteractionCoordinator: ObservableObject {
              (.libraryDetail, .hoverEntered), (.libraryDetail, .hoverLeft),
              (.libraryRename, .hoverEntered), (.libraryRename, .hoverLeft):
             return state
+        case (.welcome, .hoverEntered), (.welcome, .hoverLeft):
+            return state
 
         // Pinning promotes an overview; it does not toggle or close one.
-        case (.collapsed, .pin), (.transientOverview, .pin), (.pinnedOverview, .pin):
+        case (.collapsed, .pin), (.transientOverview, .pin), (.pinnedOverview, .pin),
+             (.welcome, .pin):
             return .pinnedOverview
 
         case (.transientOverview, .showLibrary), (.pinnedOverview, .showLibrary):
@@ -119,7 +126,8 @@ final class PerchInteractionCoordinator: ObservableObject {
         case let (.collapsed, .select(sessionID)),
              let (.transientOverview, .select(sessionID)),
              let (.pinnedOverview, .select(sessionID)),
-             let (.pinnedDetail, .select(sessionID)):
+             let (.pinnedDetail, .select(sessionID)),
+             let (.welcome, .select(sessionID)):
             return .pinnedDetail(sessionID)
 
         case let (.library, .select(sessionID)),
@@ -148,6 +156,11 @@ final class PerchInteractionCoordinator: ObservableObject {
              let (.libraryRename(sessionID), .finishRename):
             return .libraryDetail(sessionID)
 
+        // The greeting may be recalled from anywhere. It replaces whatever is
+        // on the surface; leaving it is one of the exits above.
+        case (_, .showWelcome):
+            return .welcome
+
         // Explicit collapse is idempotent and is valid from every state.
         case (_, .collapse):
             return .collapsed
@@ -163,7 +176,8 @@ final class PerchInteractionCoordinator: ObservableObject {
              (.pinnedOverview, .escape),
              (.pinnedDetail, .escape),
              (.library, .escape),
-             (.libraryDetail, .escape):
+             (.libraryDetail, .escape),
+             (.welcome, .escape):
             return .collapsed
 
         default:

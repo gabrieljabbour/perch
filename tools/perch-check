@@ -224,7 +224,7 @@ def read_probe(path):
     return out
 
 
-def run_scenario(name, spec, res, verbose=False, keep=False):
+def run_scenario(name, spec, res, verbose=False, keep=False, extra_env=None):
     kill_scenario_apps()
     time.sleep(0.8)
     if os.path.exists(PROBE):
@@ -232,6 +232,7 @@ def run_scenario(name, spec, res, verbose=False, keep=False):
     open(PROBE, "w").close()
 
     env = dict(os.environ, PERCH_SCENARIO=spec, PERCH_PROBE=PROBE, PERCH_PREFS=PREFS)
+    env.update(extra_env or {})
     proc = subprocess.Popen([BINARY], env=env,
                             stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
     try:
@@ -406,6 +407,75 @@ def run_scenario(name, spec, res, verbose=False, keep=False):
                 proc.kill()
 
 
+def welcome_scenario(res, verbose=False):
+    """The first-run greeting: a pinned surface the hover poll cannot collapse.
+
+    Runs the real app with a one-slot fleet plus PERCH_WELCOME=show (which
+    overrides the scenario suppression, by design), then asserts the greeting
+    is flush, on-screen, unclipped, un-oscillating, and — the property the rest
+    of the suite cannot see — still expanded after the cursor parks away.
+    """
+    kill_scenario_apps()
+    time.sleep(0.8)
+    if os.path.exists(PROBE):
+        os.unlink(PROBE)
+    open(PROBE, "w").close()
+
+    name = "welcome"
+    env = dict(os.environ, PERCH_SCENARIO="working", PERCH_PROBE=PROBE,
+               PERCH_PREFS=PREFS, PERCH_WELCOME="show")
+    proc = subprocess.Popen([BINARY], env=env,
+                            stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
+    try:
+        warp(*away_cursor_target())
+        time.sleep(2.0)                          # settle; greeting up from the start
+
+        records = [r for r in read_probe(PROBE) if r["kind"] == "relayout"]
+        if not records:
+            res.check(name, "launched", False, "no probe records — app failed to lay out")
+            return
+        c = records[-1]
+        screen = screen_key(c)
+
+        res.check(name, "flush", abs(c["edgeGap"]) < 0.5,
+                  "island edgeGap=%.1fpt with the greeting up (want 0)" % c["edgeGap"])
+        res.check(name, "onscreen",
+                  c["panel"]["x"] >= c["screen"]["x"] and
+                  c["panel"]["y"] >= c["screen"]["y"] - 0.5 and
+                  c["panel"]["y"] + c["panel"]["h"] <=
+                  c["screen"]["y"] + c["screen"]["h"] + 0.5,
+                  "panel=(%.0f,%.0f %.0fx%.0f)" % (c["panel"]["x"], c["panel"]["y"],
+                                                   c["panel"]["w"], c["panel"]["h"]))
+        worst = max(c["overflow"].items(), key=lambda kv: kv[1])
+        res.check(name, "no-clip", worst[1] <= 0.5,
+                  "worst edge %s=%+.1fpt (>0 means sliced)" % (worst[0], worst[1]))
+
+        # The cursor is already away; give the 250ms collapse grace far more
+        # than enough room, then assert the greeting held itself open.
+        time.sleep(0.7)
+        latest = [r for r in same_screen(read_probe(PROBE), screen)
+                  if r["kind"] == "relayout"]
+        res.check(name, "welcome-pinned", latest and latest[-1]["expanded"],
+                  "expanded=%s after the cursor parked away"
+                  % (latest[-1]["expanded"] if latest else "n/a"))
+
+        frames = set((round(r["panel"]["x"]), round(r["panel"]["y"]),
+                      round(r["panel"]["w"]), round(r["panel"]["h"]))
+                     for r in same_screen(latest, screen))
+        res.check(name, "stable", len(frames) <= 2,
+                  "%d distinct frames with the cursor parked away" % len(frames))
+
+        if verbose:
+            for r in read_probe(PROBE):
+                print("    " + json.dumps(r, sort_keys=True))
+    finally:
+        proc.terminate()
+        try:
+            proc.wait(timeout=3)
+        except Exception:
+            proc.kill()
+
+
 def icon_noop(res):
     """Same scenario, with and without a custom icon: identical island geometry.
 
@@ -470,6 +540,7 @@ def main():
         for name, spec in todo:
             run_scenario(name, spec, res, verbose=args.verbose, keep=args.keep)
         if not args.scenario:
+            welcome_scenario(res, verbose=args.verbose)
             icon_noop(res)
         code = res.report()
         if code:

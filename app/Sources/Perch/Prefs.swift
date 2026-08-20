@@ -22,17 +22,20 @@ final class Prefs: ObservableObject {
     }
 
     private struct Store: Codable {
-        var v: Int = 3
+        var v: Int = 4
         var icons: [String: Icon] = [:]
         var aliases: [String: String] = [:]
         var pinnedSessionIDs: Set<String> = []
+        /// The one-shot first-run greeting has played. v4; existing installs are
+        /// migrated to `true` in load() so only a genuinely fresh store offers it.
+        var hasSeenWelcome: Bool = false
         /// Sessions the user removed from the rail by hand ("Remove from rail").
         /// They stay searchable in the library, and a later needs_input/blocked/failed
         /// puts them back on the rail — see SessionHistoryStore.isRailEligible.
         var hiddenRailSessions: Set<String> = []
 
         private enum CodingKeys: String, CodingKey {
-            case v, icons, aliases, pinnedSessionIDs, hiddenRailSessions
+            case v, icons, aliases, pinnedSessionIDs, hiddenRailSessions, hasSeenWelcome
         }
 
         init() {}
@@ -46,6 +49,7 @@ final class Prefs: ObservableObject {
             aliases = try c.decodeIfPresent([String: String].self, forKey: .aliases) ?? [:]
             pinnedSessionIDs = try c.decodeIfPresent(Set<String>.self, forKey: .pinnedSessionIDs) ?? []
             hiddenRailSessions = try c.decodeIfPresent(Set<String>.self, forKey: .hiddenRailSessions) ?? []
+            hasSeenWelcome = try c.decodeIfPresent(Bool.self, forKey: .hasSeenWelcome) ?? false
         }
     }
 
@@ -54,7 +58,9 @@ final class Prefs: ObservableObject {
     /// PERCH_PREFS redirects the store, so a check can exercise icons without
     /// touching the user's real preferences — the same isolation ASE_HOME gives the
     /// registry, and the same bug it prevents (a test asserting against live data).
-    private let url: URL = {
+    private let url: URL
+
+    private static func defaultURL() -> URL {
         if let override = ProcessInfo.processInfo.environment["PERCH_PREFS"], !override.isEmpty {
             return URL(fileURLWithPath: override)
         }
@@ -63,9 +69,18 @@ final class Prefs: ObservableObject {
             ?? FileManager.default.homeDirectoryForCurrentUser
                 .appendingPathComponent("Library/Application Support")
         return base.appendingPathComponent("Perch/prefs.json")
-    }()
+    }
 
-    private init() { load() }
+    private init() {
+        url = Self.defaultURL()
+        load()
+    }
+
+    /// Test seam: a store rooted at a throwaway file, leaving `shared` untouched.
+    init(url: URL) {
+        self.url = url
+        load()
+    }
 
     // MARK: Lookup
 
@@ -170,6 +185,16 @@ final class Prefs: ObservableObject {
 
     var hiddenFromRailCount: Int { store.hiddenRailSessions.count }
 
+    // MARK: First-run greeting
+
+    /// True exactly once per install: until the greeting has been left by any path.
+    var shouldShowWelcome: Bool { !store.hasSeenWelcome }
+
+    func markWelcomeSeen() {
+        store.hasSeenWelcome = true
+        save()
+    }
+
     func clear(for f: SessionFile) {
         for key in Self.keys(for: f) { store.icons.removeValue(forKey: key) }
         save()
@@ -198,14 +223,18 @@ final class Prefs: ObservableObject {
     // MARK: Persistence — same tmp+rename discipline as the ASE registry
 
     private func load() {
+        // A prefs file that exists on disk at all (even `{}`, a v1 icons-only
+        // file, or a hand edit) proves an existing install; only an absent file
+        // (or an unreadable one — fail open, treat as fresh) offers the greeting.
         guard let data = try? Data(contentsOf: url),
               var decoded = try? JSONDecoder().decode(Store.self, from: data) else { return }
+        decoded.hasSeenWelcome = true
         // Old or hand-edited files do not get to bypass the same invariant enforced
         // by setAlias. Valid surrounding whitespace is normalized on the next save.
         decoded.aliases = decoded.aliases.reduce(into: [:]) { valid, entry in
             if let alias = Self.validatedAlias(entry.value) { valid[entry.key] = alias }
         }
-        decoded.v = max(decoded.v, 3)
+        decoded.v = max(decoded.v, 4)
         store = decoded
     }
 

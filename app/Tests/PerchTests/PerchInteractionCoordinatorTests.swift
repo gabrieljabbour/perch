@@ -98,6 +98,56 @@ final class PerchInteractionCoordinatorTests: XCTestCase {
         }
     }
 
+    // MARK: First-run greeting
+
+    func testWelcomeIsPinnedAndHoverCannotDismissIt() {
+        let welcome = Coordinator.State.welcome
+
+        XCTAssertTrue(welcome.isPinned)
+        XCTAssertNil(welcome.selectedSessionID)
+        XCTAssertEqual(next(.welcome, .hoverEntered), welcome)
+        XCTAssertEqual(next(.welcome, .hoverLeft), welcome)
+    }
+
+    func testWelcomeCanBeEnteredFromAnyState() {
+        let states: [Coordinator.State] = [
+            .collapsed,
+            .transientOverview,
+            .pinnedOverview,
+            .pinnedDetail("session-a"),
+            .rename("session-a"),
+            .library,
+            .libraryDetail("session-a"),
+            .libraryRename("session-a"),
+            .welcome,
+        ]
+
+        for state in states {
+            XCTAssertEqual(next(state, .showWelcome), .welcome, "\(state)")
+        }
+    }
+
+    func testWelcomeExits() {
+        // "Got it" is the ordinary collapse event — no dedicated dismiss event.
+        XCTAssertEqual(next(.welcome, .collapse), .collapsed)
+        XCTAssertEqual(next(.welcome, .escape), .collapsed)
+        XCTAssertEqual(next(.welcome, .select("session-a")), .pinnedDetail("session-a"))
+        XCTAssertEqual(next(.welcome, .pin), .pinnedOverview)
+    }
+
+    func testHoverStillCannotUnpinWelcome() async {
+        await MainActor.run {
+            let coordinator = Coordinator()
+
+            XCTAssertTrue(coordinator.showWelcome())
+            XCTAssertEqual(coordinator.state, .welcome)
+            coordinator.hoverLeft()
+            XCTAssertEqual(coordinator.state, .welcome)
+            coordinator.hoverEntered()
+            XCTAssertEqual(coordinator.state, .welcome)
+        }
+    }
+
     private func next(_ state: Coordinator.State, _ event: Coordinator.Event) -> Coordinator.State? {
         Coordinator.nextState(from: state, event: event)
     }

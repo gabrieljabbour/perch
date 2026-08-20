@@ -164,3 +164,80 @@ enum SessionMenu {
         }
     }
 }
+
+/// Right-click the rail where there is NO cube under the cursor: rail-level
+/// verbs (recall the tour, restore hidden sessions).
+///
+/// Same NSMenuDelegate pin-on-open / deferred-unpin pattern as SessionMenu,
+/// deliberately NOT a shared delegate: the session menu's menuDidClose
+/// dispatches per-slot actions and restoring that list mid-close would let the
+/// 15Hz hover poll collapse the island before this menu's action runs — the
+/// exact ordering the deferred unpin exists to prevent has to hold here too.
+@MainActor
+enum RailMenu {
+    /// Retained for the lifetime of the menu so the delegate (which owns the
+    /// pinning) is not deallocated while it is open.
+    private static var liveDelegate: Delegate?
+
+    static func show(at location: NSPoint, in window: NSWindow,
+                     interaction: PerchInteractionCoordinator, store: SessionStore) {
+        let delegate = Delegate(interaction: interaction, store: store)
+        liveDelegate = delegate
+
+        let menu = NSMenu()
+        menu.delegate = delegate
+
+        let tour = NSMenuItem(title: "How Perch works",
+                              action: #selector(Delegate.showTour), keyEquivalent: "")
+        tour.target = delegate
+        menu.addItem(tour)
+
+        if Prefs.shared.hiddenFromRailCount > 0 {
+            menu.addItem(.separator())
+            let restore = NSMenuItem(
+                title: "Restore hidden sessions (\(Prefs.shared.hiddenFromRailCount))",
+                action: #selector(Delegate.restoreHidden), keyEquivalent: "")
+            restore.target = delegate
+            menu.addItem(restore)
+        }
+
+        // Screen coords -> the panel's content view, which is what popUp expects.
+        let inWindow = window.convertPoint(fromScreen: location)
+        let inView = window.contentView?.convert(inWindow, from: nil) ?? inWindow
+        menu.popUp(positioning: nil, at: inView, in: window.contentView)
+    }
+
+    @MainActor
+    final class Delegate: NSObject, NSMenuDelegate {
+        private let interaction: PerchInteractionCoordinator
+        private weak var store: SessionStore?
+
+        init(interaction: PerchInteractionCoordinator, store: SessionStore) {
+            self.interaction = interaction
+            self.store = store
+        }
+
+        func menuWillOpen(_ menu: NSMenu) {
+            Task { @MainActor [weak store] in store?.islandPinned = true }
+        }
+
+        func menuDidClose(_ menu: NSMenu) {
+            // Unpinned on a later runloop pass: closing dispatches the chosen
+            // action, and unpinning first would let the 15Hz poll collapse the
+            // island before that action has been handled.
+            Task { @MainActor [weak store] in
+                try? await Task.sleep(nanoseconds: 150_000_000)
+                store?.islandPinned = false
+            }
+        }
+
+        @objc func showTour() {
+            interaction.showWelcome()
+        }
+
+        @objc func restoreHidden() {
+            Prefs.shared.restoreAllHiddenFromRail()
+            store?.report(focus: "hidden sessions restored")
+        }
+    }
+}

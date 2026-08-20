@@ -344,7 +344,7 @@ struct UnifiedDetailView: View {
     }
 }
 
-private struct UnifiedPrimaryButtonStyle: ButtonStyle {
+struct UnifiedPrimaryButtonStyle: ButtonStyle {
     func makeBody(configuration: Configuration) -> some View {
         configuration.label
             .font(.system(size: 11, weight: .semibold))
@@ -356,7 +356,7 @@ private struct UnifiedPrimaryButtonStyle: ButtonStyle {
     }
 }
 
-private struct UnifiedSecondaryButtonStyle: ButtonStyle {
+struct UnifiedSecondaryButtonStyle: ButtonStyle {
     func makeBody(configuration: Configuration) -> some View {
         configuration.label
             .font(.system(size: 10, weight: .medium))

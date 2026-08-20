@@ -16,80 +16,114 @@ answers four questions without making you search through terminal windows:
 That is the product boundary. Perch organizes sessions; it does not answer agents,
 make decisions, or continuously stream their output.
 
-## Quick start
+## Requirements
+
+- macOS 14 or later, Apple silicon or Intel.
+- Apple's command line tools: `xcode-select --install` (provides the Swift
+  toolchain the installers call).
+- A working `python3`. The installer probes candidates by *output*, because a
+  broken PATH shim (e.g. a 0-byte Homebrew stub) can "succeed" while doing
+  nothing. If your `python3` is such a stub, point the installer at a real one:
+  `ASE_PYTHON=/usr/bin/python3 tools/perch-dev install`.
+- No API keys, no accounts. Nothing leaves the machine: Perch reads local
+  session metadata and transcripts only.
+
+## Install from GitHub
 
 ```bash
-tools/perch-dev build
+git clone https://github.com/gabrieljabbour/perch.git
+cd perch
 tools/perch-dev install
 ```
 
-`install` builds the app, copies the small runtime adapters into `~/.agents/bin`,
-updates Claude Code hooks, and loads both the app and Amplifier/Codex watcher as
-user LaunchAgents. The running setup is independent of this repository's location.
-
-Useful commands:
+`install` builds the native app, copies the small runtime adapters into
+`~/.agents/bin`, updates the Claude Code hooks, and loads the app plus the
+Codex/Amplifier watcher as user LaunchAgents. Prove it worked:
 
 ```bash
 tools/perch-dev status      # installation and live-session summary
-tools/perch-dev demo        # synthetic sessions for visual inspection
-tools/perch-dev prototype   # local browser prototype for the next interaction model
-tools/perch-dev check       # deterministic UI geometry checks
-tools/perch-dev uninstall   # remove hooks and the watcher
 ```
 
-Build output lives in `~/Library/Caches/Perch/build`, not inside this iCloud-synced
-repository. This avoids syncing thousands of compiler-cache files and prevents old
-absolute module-cache paths from breaking builds when the project moves.
+The running setup is independent of this repository's location, and build output
+lives in `~/Library/Caches/Perch/build`, not inside the cloned repository.
 
-The intentionally separate `prototype/` directory contains fake data and does
-not connect to the live session registry. It is used to settle interaction ideas
-before translating them into the native app.
+## Your first session
+
+The first time Perch launches it shows a short two-page introduction inside the
+rail itself — what the cubes mean and the three gestures. It appears exactly
+once; recall it any time by right-clicking empty rail space and choosing
+**How Perch works**.
+
+Then just open Claude Code as usual. Its cube appears on the right edge within
+seconds. From there:
+
+1. **Hover the edge** — the island widens into a session list aligned one-to-one
+   with the cubes.
+2. **Click a cube** — a card with status, summary, and **Open Session**.
+3. **Open Session** — returns to the exact terminal tab. The first use triggers
+   a one-time macOS Automation consent dialog ("Perch wants to control
+   Terminal"); choose **OK/Allow** or navigation cannot work.
+
+The colour key, as the tour teaches it:
+
+| Cube | Meaning |
+|---|---|
+| blue | working — amber would mean it needs you |
+| vermillion | stuck — green flashes when work just completed |
+| gray | open and calm — dimmer means the session ended |
+
+## Troubleshooting
+
+- **Open Session asks for permission every time or fails.** macOS Settings →
+  Privacy & Security → Automation → Perch must be allowed to control your
+  terminal app. Re-allow there, then retry.
+- **Is it alive?** `tools/perch-dev status` shows the install and every live
+  session record.
+- **Logs:** `~/.agents/logs/` (app and adapters). **Registry:**
+  `~/.agents/sessions/` — one small JSON per session; deleting a file here is
+  the hard reset for that session's cube.
+- **The app did not return after a login or restart:** rerun
+  `tools/perch-dev install`. On this Mac, migrated ownership makes
+  `~/Library/LaunchAgents` unreliable, so Perch loads plists from
+  `~/.agents/launchagents` until that folder's ownership is repaired.
+
+## Uninstall
+
+```bash
+tools/perch-dev uninstall   # remove hooks, the watcher, and the app agent
+```
 
 ## Interaction
 
-- Hover the bezel island to inspect session summaries.
-- Click a cube to open its session card.
+- Hover the bezel island to inspect session summaries; click a cube for its card.
 - Calm, unpinned sessions leave the rail after 24 hours but remain searchable in
-  **See all sessions**. Recently closed conversations appear in the overview.
-- Pinning keeps one exact conversation at the top and draws a separate violet
-  frame around its cube.
-- The card separates project, agent, status, folder, current summary, and freshness,
-  then offers **Open Session**. Missing fields use honest fallbacks instead of guesses.
-- Open Session focuses the exact Terminal/iTerm tab when a handle is available.
-- A genuine approval or question also gets Snooze and Dismiss controls.
-- Closed Claude Code, Codex, and Amplifier conversations can be resumed from the
-  history library when their local transcript still exists.
-- Claude Desktop Cowork sessions are indexed from their local metadata/audit log.
-  Native Codex/ChatGPT desktop conversations reopen at their exact app thread;
-  Claude Desktop is raised with the saved conversation name because it exposes no
-  exact local conversation link.
-- **See all sessions** uses a taller attached browser and previews three sessions
-  per date group before offering **See more**, so old weeks do not require one
-  enormous scroll.
+  **See all sessions**; a calm session whose terminal is still open simply turns
+  gray and stays, and **Remove from rail** (right-click) hides it by hand.
+- Pinning keeps one exact conversation at the top and draws a violet frame
+  around its cube.
+- **Open Session** focuses the exact Terminal/iTerm tab when a handle exists;
+  closed conversations can be resumed from the library when their local
+  transcript still exists. A genuine approval or question also gets Snooze and
+  Dismiss controls.
 
 ## Architecture
 
 ```text
-Claude hooks ───────────────┐
-Codex/Amplifier/Desktop data ├─> ~/.agents/sessions/*.json -> SessionStore ─┐
-ase-wrap for other CLIs ────┘                                              ├─> bezel UI
-local CLI transcripts ─────────────────────────────> history index ────────┘
-                                                                                │
-                                                                                v
-                                                                    focus / resume engines
+Claude hooks ──────────────┐
+Codex/Amplifier/Desktop data ├> ~/.agents/sessions/*.json -> SessionStore ─┐
+ase-wrap for other CLIs ─────┘                                             ├> bezel UI
+local CLI transcripts ──────────────────────────────────> history index ───┘
+                                                                           │
+                                                                           v
+                                                              focus / resume engines
 ```
 
 - `spec/ASE.md` — the small event contract shared by producers and the app.
 - `adapters/claude-code/` — high-fidelity Claude lifecycle and input hooks.
-- `adapters/universal/ase-watch` — Codex/Amplifier/Claude Desktop watcher plus
-  conservative process-to-TTY matching.
+- `adapters/universal/ase-watch` — Codex/Amplifier/Claude Desktop watcher.
 - `app/Sources/Perch/` — AppKit/SwiftUI application.
 - `tools/perch-check` and `tools/perch-bezel` — analytic and optical UI checks.
-- `docs/PROTOTYPE-TO-NATIVE.md` — the current boundary and implementation order
-  for moving approved prototype behavior into the macOS app.
 - `PROJECT.md` — canonical project context and AI continuation handoff.
-- The remaining design documents preserve historical rationale and implementation
-  traps; use them when `PROJECT.md` routes you there.
 
 ## Core rules
 
@@ -102,17 +136,10 @@ local CLI transcripts ───────────────────�
 
 ## Current limitations
 
-- Claude has the highest-fidelity state because its hook API exposes input events.
-- Codex and Amplifier are inferred from transcripts; terminal handles are emitted
-  only when a unique TTY match is found.
-- Saved native Codex threads open exactly. Claude Desktop Cowork sessions can be
-  found and the app opened, but Claude exposes no exact local per-session route.
-- Ordinary Claude cloud chats are not indexed; only its local Cowork/agent sessions
-  currently have stable on-disk session records.
-- The app is not signed or packaged yet; it runs as a SwiftPM executable managed
-  by a user LaunchAgent.
-- There is not yet an in-app Quit menu; use `tools/perch-dev uninstall` to stop it.
-- On this Mac, `~/Library/LaunchAgents` belongs to an older numeric user ID. Perch
-  therefore loads plists from `~/.agents/launchagents`; rerun
-  `tools/perch-dev install` once after logging in or restarting until that folder
-  ownership is repaired.
+- Claude has the highest-fidelity state because its hook API exposes input
+  events; Codex and Amplifier are inferred from transcripts.
+- Saved native Codex threads open exactly; Claude Desktop Cowork sessions can be
+  found and the app opened, but Claude exposes no exact per-session route.
+- The app is not signed or notarized yet; it runs as a SwiftPM executable
+  managed by a user LaunchAgent, with no Dock icon or in-app Quit menu — use
+  `tools/perch-dev uninstall` to stop it.

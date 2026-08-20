@@ -327,6 +327,8 @@ struct RailView: View {
                 )
             case .pinnedOverview:
                 overview(pinned: true)
+            case .welcome:
+                WelcomeView(onDismiss: collapse)
             case .collapsed, .transientOverview:
                 overview(pinned: false)
             }
@@ -525,6 +527,9 @@ final class RailWindow {
     /// Where the island is drawn when expanded. Same top-right corner as
     /// collapsedRect, larger in both axes.
     private var expandedRect: NSRect = .zero
+    /// Lets the state sink see the .welcome -> anything edge, which is when the
+    /// greeting counts as seen (the reducer itself stays pure).
+    private var lastInteractionState = PerchInteractionCoordinator.State.collapsed
 
     /// The island lives on the RIGHTMOST display - "fused to the screen edge".
     /// NEVER NSScreen.main: .main follows keyboard focus, so on this machine's
@@ -589,10 +594,20 @@ final class RailWindow {
                     + "ignoresMouse=\(self.panel.ignoresMouseEvents)")
                 fflush(stdout)
             }
-            guard kind == .rightClick, let id = self.slotUnderCursor(location),
-                  let slot = self.store?.slots.first(where: { $0.id == id }),
-                  let store = self.store else { return }
-            SessionMenu.show(for: slot, store: store, at: location, in: self.panel)
+            guard kind == .rightClick else { return }
+            if let id = self.slotUnderCursor(location),
+               let slot = self.store?.slots.first(where: { $0.id == id }),
+               let store = self.store {
+                SessionMenu.show(for: slot, store: store, at: location, in: self.panel)
+                return
+            }
+            // No cube under the cursor: rail-level verbs (the tour, tidying).
+            // The same inset rect test pollHover uses, so right-click works
+            // wherever hover works — collapsed (the eyes row) and expanded alike.
+            guard let store = self.store,
+                  self.islandRect.insetBy(dx: -2, dy: -2).contains(location) else { return }
+            RailMenu.show(at: location, in: self.panel,
+                          interaction: self.interaction, store: store)
         }
         islandPanel.onEscape = { [weak self] in
             guard let self else { return }
@@ -664,6 +679,10 @@ final class RailWindow {
             .receive(on: RunLoop.main)
             .sink { [weak self] state in
                 guard let self else { return }
+                if self.lastInteractionState == .welcome, state != .welcome {
+                    Prefs.shared.markWelcomeSeen()
+                }
+                self.lastInteractionState = state
                 self.syncExpansion()
                 self.relayout()
                 if case .rename = state {
@@ -700,7 +719,25 @@ final class RailWindow {
                 self.relayout()
             }
         }
+        maybeShowWelcome()
         relayout()
+    }
+
+    /// The one-shot first-run greeting. Not gated on slot count: the registry
+    /// fills asynchronously on the first scan tick, so the prefs flag is the
+    /// only deterministic proxy for "genuinely fresh install" at this point.
+    /// Hard-suppressed under PERCH_SCENARIO and the demo fleet so no check or
+    /// demo run ever records "seen". PERCH_WELCOME=show forces it, for the
+    /// checker and for anyone who wants the tour again.
+    private func maybeShowWelcome() {
+        if ProcessInfo.processInfo.environment["PERCH_WELCOME"] == "show" {
+            interaction.showWelcome()
+            return
+        }
+        guard ProcessInfo.processInfo.environment["PERCH_SCENARIO"] == nil,
+              !(store?.demo ?? false),
+              Prefs.shared.shouldShowWelcome else { return }
+        interaction.showWelcome()
     }
 
     /// The region whose hover expands the island: the union of the collapsed
@@ -926,7 +963,10 @@ final class RailWindow {
     private func relayout() {
         guard let store else { return }
         let screen = pinnedScreen
+        // .welcome keeps the island visible even on an empty rail — otherwise a
+        // first-run greeting would vanish the moment it appeared.
         let anyVisible = !history.entries.isEmpty || store.slots.contains { $0.file != nil }
+            || interaction.state == .welcome
         if !anyVisible {
             collapseAt = nil
             interaction.collapse()

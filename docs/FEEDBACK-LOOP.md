@@ -124,6 +124,7 @@ Screen Recording permission is missing. Wake the screen and re-run.
 | `PERCH_DEMO=1` | Synthetic sessions cycling through every state, hands-free. |
 | `PERCH_FESTIVITY=off` | Kills the queue-clear celebration. |
 | `PERCH_SCREEN=rightmost\|built-in\|mouse` | Which display hosts the island. |
+| `PERCH_WELCOME=show` | Force the first-run greeting up, even inside a frozen scenario. Leaving it by any path still marks the greeting seen in prefs. |
 
 ## How to add a check
 

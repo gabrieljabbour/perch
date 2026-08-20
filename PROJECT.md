@@ -57,6 +57,10 @@ The measure of success is that it stays visible and useful without becoming nois
   unrelated sessions; it never filters, reorders, or removes them.
 - Recently closed sessions may appear as compact rows when the active list is
   short. **See all** is always the full history entry point.
+- The one exception to hover ownership is the first-run greeting: on a genuinely
+  fresh install the island opens once with a two-page introduction (the `.welcome`
+  surface — pinned, so hover cannot dismiss it), and it is recallable from the
+  empty rail's right-click menu via **How Perch works**.
 
 This replaced the earlier grouped overview. The grouped browser prototype remains
 in the repository for comparison, but the owner approved the aligned model because
@@ -334,7 +338,9 @@ native implementation**.
 2. Tune the one-hour green completion window only after observing real use.
 3. Improve terminal focus coverage for iTerm2/tmux and exact native-app chats.
 4. Add a normal Preferences/Quit surface and notification-invasiveness controls.
-5. Package, sign, notarize, and make onboarding one step.
+5. Package, sign, and notarize the app. (Onboarding landed 2026-08-20: README
+   install flow plus the one-shot in-rail greeting, recallable via right-click →
+   **How Perch works**.)
 
 ### Approved direction, not yet native
 

@@ -420,3 +420,37 @@ with an alive pid stayed; killing the pid started the normal dim→gap fade.
 Added the declutter verbs to the tile right-click menu: "Remove from rail" (calm,
 non-pinned tiles only — hiding a needs_input tile would hide a debt) and
 "Restore hidden sessions (n)". Hidden sessions remain searchable in See all.
+---
+
+# SECTION 10 — First-run onboarding (2026-08-20, night build)
+
+Owner request: a full onboarding path — install from GitHub documentation plus a
+first-launch in-app greeting that teaches the controls.
+
+Shipped (commit follows this section): one new coordinator state `.welcome`
+(pinned; hover cannot dismiss it; 'Got it'/close/Esc/cube-click/eyes-tap all exit
+calmly), a two-page greeting rendered inside the existing expanded overview
+envelope (253pt column, 132pt content budget at empty fleet — measured with a real
+offscreen render at 131pt, NOT eyeballed), palette-accurate state legend, recall
+via right-click the rail → "How Perch works" (new RailMenu with rail-level restore
+of hidden sessions), Prefs v4 `hasSeenWelcome` with the migration rule "any
+pre-existing prefs file = existing install" (so no current user sees it), and a
+README restructure (Requirements incl. the 0-byte-homebrew-python trap + ASE_PYTHON
+escape hatch, Install from GitHub, Your first session, Troubleshooting, Uninstall).
+The tour is hard-suppressed under PERCH_SCENARIO/PERCH_DEMO so the geometry suite
+is unchanged; `PERCH_WELCOME=show` forces it (documented knob; note: it marks seen
+on exit by design).
+
+Test status: 57/57 Swift tests (10 new: 4 coordinator transitions + 6 onboarding
+prefs/copy-budget — the latter caught a real migration persistence miss during
+build). 21/21 adapter tests unchanged. perch-check gained a `welcome` scenario
+(flush/pinned/stable/no-clip) — rides one 3-line per-scenario env override;
+existing 8 scenarios untouched.
+
+**Console-locked caveat:** the builder ran under a locked console — pixel-level
+verification runs (`perch-check` incl. the welcome scenario, `perch-bezel` smoke, a
+real-capture of the greeting) are queued on an unlock watcher and land in
+`/tmp/perch-qa/visual/` the moment the display wakes. Geometry was verified via the
+app's own probe (edgeGap=0, 312×152, expanded-and-stable with cursor away), which
+is the analytic layer — but the eyeball layer is pending, distinctive risk class,
+flagged honestly.
