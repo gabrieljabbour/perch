@@ -161,10 +161,15 @@ final class SessionHistoryStore: ObservableObject {
             if [.spawned, .working, .needsInput, .blocked, .failed].contains(event) { return true }
             return now.timeIntervalSince(record.lastUsed) < 24 * 3600
         }
+        // Cube order is identity: live slots keep their stable appended order and
+        // never reorder (M-APP-8). Pinning affects VISIBILITY (a pinned session stays
+        // on the rail regardless of age), never position — pin-first grouping lives in
+        // the library, not the rail. Non-live records (pinned-but-closed) fall after
+        // live slots, ordered by recency for determinism.
         return eligible.sorted { a, b in
-            if a.pinned != b.pinned { return a.pinned }
-            if a.pinned { return a.lastUsed > b.lastUsed }
-            return (liveOrder[a.id] ?? .max) < (liveOrder[b.id] ?? .max)
+            let ai = liveOrder[a.id] ?? .max, bi = liveOrder[b.id] ?? .max
+            if ai != bi { return ai < bi }
+            return a.lastUsed > b.lastUsed
         }
     }
 
@@ -305,8 +310,11 @@ enum SessionHistoryScanner {
     }
 
     static func scan(home: URL, existing: [String: HistoricalSession] = [:]) -> [HistoricalSession] {
-        let previousByPath = Dictionary(uniqueKeysWithValues: existing.values
-            .filter { !$0.transcriptPath.isEmpty }.map { ($0.transcriptPath, $0) })
+        // Two cache records can legitimately share a transcriptPath (e.g. an id
+        // migration across app versions); that must never crash (M-APP-6).
+        let previousByPath = Dictionary(
+            existing.values.filter { !$0.transcriptPath.isEmpty }.map { ($0.transcriptPath, $0) },
+            uniquingKeysWith: { a, b in a.lastUsed >= b.lastUsed ? a : b })
         let claudeMetadata = claudeSessionMetadata(home: home)
         let codexMetadata = codexSessionMetadata(home: home)
         return scanClaude(home: home, previous: previousByPath, metadata: claudeMetadata)

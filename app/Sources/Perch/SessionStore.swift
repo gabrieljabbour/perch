@@ -181,8 +181,22 @@ final class SessionStore: ObservableObject {
         for name in names.sorted() where name.hasSuffix(".json") {
             let url = sessionsDir.appendingPathComponent(name)
             guard let data = try? Data(contentsOf: url),
-                  var f = try? JSONDecoder().decode(SessionFile.self, from: data) else { continue }
-            let age = ISODate.parse(f.ts).map { now.timeIntervalSince($0) } ?? 0
+                  var f = try? JSONDecoder().decode(SessionFile.self, from: data) else {
+                // A file that EXISTS but does not parse is not a disappearance.
+                // A non-conforming emitter caught mid-frame, a truncated write, or a
+                // permission blip must not end a live slot: doing so synthesised an
+                // `ended` event and then resurrected the session on the next good
+                // frame, firing a fresh needs_input pulse each time. The registry is
+                // keyed by filename (spec §6), so presence counts even unparsed.
+                let idFromName = String(name.dropLast(".json".count))
+                if FileManager.default.fileExists(atPath: url.path) { seen.insert(idFromName) }
+                continue
+            }
+            // A missing or malformed ts tells us nothing about freshness, and "no
+            // evidence" must never mean "fresh": an emitter that died mid-write would
+            // otherwise escape every staleness/abandonment tier and could hold a
+            // needs_input tile forever. Maximally old is the honest floor.
+            let age = ISODate.parse(f.ts).map { now.timeIntervalSince($0) } ?? .greatestFiniteMagnitude
 
             // Housekeeping the spec explicitly permits (§6): an ended session past
             // the retention window is deleted, so it stops being rediscovered on
@@ -251,6 +265,13 @@ final class SessionStore: ObservableObject {
             var s = slots[i]
             let old = s.file
             if let old, old.event == f.event, old.ts == f.ts, old.summary == f.summary { return false }
+            // Never let an older event overwrite a newer one (M-APP-4): a restarted
+            // emitter replaying state or a skewed clock would otherwise regress the
+            // tile — e.g. a stale needs_input would re-fire attention. Spec §2:
+            // consumers show the newest summary.
+            if let old,
+               let oldTs = ISODate.parse(old.ts), let newTs = ISODate.parse(f.ts),
+               newTs < oldTs { return false }
             if old?.event == .needsInput && f.event != .needsInput {
                 s.dismissed = false      // closing an ask resets the episode: the next ask is fresh
                 s.snoozedUntil = nil
