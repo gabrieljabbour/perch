@@ -51,19 +51,22 @@ struct TileView: View {
         .onTapGesture {
             if slot.file != nil { onTap() }
         }
+        // consumeEmphasis() comes LAST, after the motion has played. These tasks are
+        // keyed on the very flag it clears, so consuming first flipped the id, which
+        // cancelled the task mid-sleep and swallowed the whole pulse.
         .task(id: slot.emphasisNeedsInput) {
             guard slot.emphasisNeedsInput else { return }
-            consumeEmphasis()
             pulsing = true
             try? await Task.sleep(nanoseconds: 150_000_000)
             pulsing = false
+            consumeEmphasis()
         }
         .task(id: slot.emphasisFailed) {
             guard slot.emphasisFailed else { return }
-            consumeEmphasis()
             withAnimation(.easeOut(duration: 0.12)) { flash = 0.55 }
             try? await Task.sleep(nanoseconds: 300_000_000)
             withAnimation(.easeOut(duration: 0.25)) { flash = 0 }
+            consumeEmphasis()
         }
     }
 
@@ -77,12 +80,20 @@ struct TileView: View {
                     .strokeBorder(Self.needsColor(f), lineWidth: 1.5)
                 // Waiting arc: thin ring filling clockwise 2min → 10min (ceiling —
                 // waiting escalation tops out, it never keeps growing).
+                //
+                // It MUST contrast with the fill. Drawn in needsColor it was the exact
+                // colour of the tile underneath, so a 29pt amber ring over a 24pt amber
+                // square did not read as a ring at all — it read as the cube being
+                // bigger and rounder than its neighbours, which is what the owner
+                // reported (2026-08-19, screenshot). Ivory keeps the escalation legible
+                // without going red or louder, per DESIGN-V2's ceiling.
                 let wait = waitSeconds(f)
                 if queued, wait > 120 {
                     let progress = min((wait - 120) / 480, 1.0)
                     Circle()
                         .trim(from: 0, to: progress)
-                        .stroke(Self.needsColor(f), style: StrokeStyle(lineWidth: 1.5, lineCap: .round))
+                        .stroke(Color.white.opacity(0.92),
+                                style: StrokeStyle(lineWidth: 1.5, lineCap: .round))
                         .frame(width: 29, height: 29)
                         .rotationEffect(.degrees(-90))
                 }
