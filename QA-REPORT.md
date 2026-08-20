@@ -316,3 +316,82 @@ Setup: console locked most of the night; an "unlock watcher" auto-ran scripted b
 - Screenshots: ~/Desktop/perch-shots/ (w*/v*/x* series + bezel imagery)
 - Logs/probers: /tmp/perch-qa/ (visual batteries, RSS curve, test harnesses)
 - All sandboxed emitter/app tests used ASE_HOME/PERCH_PREFS redirection; the user's live registry, prefs, and harness transcripts were never mutated (fake entries were removed).
+---
+
+# SECTION 9 — Fix round 1 (2026-08-19 evening, branch fix/qa-round-1)
+
+The builder session's transcript (codex 01a015e3) was mined for intent before
+fixing anything, settling the open product questions:
+
+- **BUG-LIVE-1 (Amplifier watcher false-end):** already fixed by the builder
+  session's `f29efa4` (stream cache) — verified present at the fix branch base.
+- **M-APP-8 pin ordering:** transcript intent recovered — live rail order must be
+  STABLE (pins affect visibility, not position). The float-to-top in railRecords
+  was implementation drift. NOW FIXED (liveOrder-only sort).
+- **M-APP-7 overview scroll:** intent (a) — internal scrolling — per transcript; the
+  ScrollView was lost in the aligned-overview refactor. NOW RE-ADDED, with
+  scroll-offset-aware hover targeting (right-click/hover stay correct when the
+  roster is scrolled).
+- **Stale 90s vs spec 60s (L-APP-20):** deliberate tolerance — left as-is, noted.
+- **Snooze silent rejoin (L-APP-19):** deliberate calm — left as-is.
+- **maybeNotify med/high gate (L-APP-15):** onNeedsInput remains unwired (CardPanel
+  from an older design); left unwired deliberately. Not wired to notifications.
+- **Fixed and verified with repro replay:**
+  - H-APP-1 present-but-unparseable registry frames no longer end live sessions
+    (seen is keyed by filename). Regression test added.
+  - M-APP-4 older-ts events can no longer overwrite newer slot state. Test added.
+  - M-APP-5 malformed ts is maximally old (falls into abandonment) instead of
+    maximally fresh. Test added.
+  - M-APP-6 history-cache duplicate transcriptPath can no longer crash the app
+    (uniquingKeysWith).
+  - H-APP-2/H-APP-3/L-APP-16 Open Session + Resume now run off-main with honest
+    async outcomes (immediate ack + real result); Focus shell() drains stderr
+    (no more silent main-thread deadlock); openApplication reports real failures.
+  - M-ADP-4 hook payloads >1MB survive (payload via mktemp file, env fallback).
+  - M-ADP-8 watcher refuses to clobber present-but-corrupt registry files; the
+    timestamp-correction path is sanitized (no id-based path traversal).
+  - H-ADP-1 uninstall never restores the stale install-time backup over current
+    settings; surgical removal only; post-install user edits survive (verified).
+  - H-ADP-2 perch-check/perch-bezel unload the LaunchAgent for the run instead of
+    pkilling the live app (KeepAlive fight ended); locked/headless consoles get a
+    clear error instead of a traceback. Verified live: agent restored after runs.
+- **Scrub:** demo/sample data no longer embeds the builder's home path.
+- **Test totals after the round:** 29/29 Swift (3 new), 21 adapter (17 watch + 4
+  emit), 153 geometry checks, builds clean from a fresh clone.
+
+## BUG-VIS-1 disposition (deliberately not guess-fixed)
+Reproduces on this machine: DETACHED at 140-180ms mid-expansion (4 strobe runs,
+1-2/8 samples each). Mid-course of the 0.28s expansion spring. BUT two confounds
+make a code-blind change worse than the bug:
+1. screencapture has a documented ~150-200ms capture floor, so "140ms" and "180ms"
+   samples overlap in exposure; the pattern may be a measurement artifact (BACKLOG
+   item 7 calls for sub-frame sampling for exactly this reason).
+2. The weld guarantee is a 3-way interaction (static panel, top-trailing pin, no
+   rotation) — every comment in that file is a scar from a regression caused by
+   reasoning about it without the strobe.
+Decision: leave geometry untouched tonight; build a real CGDisplayStream/sub-frame
+sampling probe first (spec'd in BACKLOG item 7), then bisect if real.
+If it reproduces on plain-colour wallpaper (kill the "island and desktop too
+similar" warning), treat as HIGH.
+
+## Remaining open items (owner awareness, not yet fixed)
+- Resume's per-executable `zsh -lc` probe sources full login rc files; now off-main
+  so it cannot freeze the island, but a hanging rc still delays resume outcome by
+  seconds. Consider a non-login probe (`zsh -c`+which, or PATH scan).
+- perch-check/perch-bezel create fixed-name /tmp files (L-ADP-6). Low severity;
+  moved below the fold for this round.
+- LICENSE file: owner decision needed (nothing shipped without one).
+- Collapsed rail beyond ~35 live slots clips (screen-height cap). Overview now
+  scrolls; the rail cube column itself does not. Rare in practice (emitter caps at
+  12), but worth a product decision: cap rail N and push overflow into See all.
+- iTerm2 focus path could not be runtime-verified tonight (not installed);
+  Ghostty sessions remain clipboard-fallback (docs note needed for OSS users).
+- Lockfile for prototype/ — decide commit-or-ignore (zero deps, so cosmetic).
+
+## Changelog (fix/qa-round-1, in commit order)
+- a7ac2f6 store guards: malformed frame, stale ts, bad ts, pin ordering, dup paths
+- 384a4d8 adapters: payload tempfile transport; watcher ownership + traversal
+- 76ded33 uninstall surgical-only; check tools stop killing the live app; headless guards
+- d7cd8ff overview ScrollView + scroll-aware hover targeting
+- e6360c5 async Open Session/Resume; stderr drain; honest app-launch results
+- e757169 regression tests + demo path scrub
