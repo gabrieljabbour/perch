@@ -262,8 +262,16 @@ enum FocusEngine {
         guard let url = NSWorkspace.shared.urlForApplication(
             withBundleIdentifier: bundleIdentifier
         ) else { return false }
-        NSWorkspace.shared.openApplication(at: url, configuration: .init())
-        return true
+        // openApplication is async — reporting success before it completes lies
+        // (L-APP-16). Callers run off-main now, so we can await the outcome.
+        let sem = DispatchSemaphore(value: 0)
+        var launchError: Error?
+        NSWorkspace.shared.openApplication(at: url, configuration: .init()) { _, error in
+            launchError = error
+            sem.signal()
+        }
+        _ = sem.wait(timeout: .now() + 10)
+        return launchError == nil
     }
 
     private static func escape(_ s: String) -> String {
@@ -300,11 +308,27 @@ enum FocusEngine {
         p.executableURL = URL(fileURLWithPath: launchPath)
         p.arguments = args
         let pipe = Pipe()
+        let errPipe = Pipe()
         p.standardOutput = pipe
-        p.standardError = Pipe()
+        p.standardError = errPipe
         do { try p.run() } catch { return nil }
-        let data = pipe.fileHandleForReading.readDataToEndOfFile()
+        // Drain BOTH pipes concurrently (H-APP-3): a child emitting >~64KB of stderr
+        // blocks until someone reads it — if we only read stdout the child never
+        // exits and this never returns. Always off-main from open()/resume().
+        var data = Data()
+        let group = DispatchGroup()
+        group.enter()
+        DispatchQueue.global().async {
+            data = pipe.fileHandleForReading.readDataToEndOfFile()
+            group.leave()
+        }
+        group.enter()
+        DispatchQueue.global().async {
+            _ = errPipe.fileHandleForReading.readDataToEndOfFile()
+            group.leave()
+        }
         p.waitUntilExit()
+        group.wait()
         guard p.terminationStatus == 0 else { return nil }
         return String(data: data, encoding: .utf8)
     }

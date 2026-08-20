@@ -1061,26 +1061,51 @@ final class RailWindow {
         if store.islandExpanded != expanded { store.islandExpanded = expanded }
     }
 
+    // Open/resume run AppleScript and subprocesses that can block for seconds —
+    // a first-run Automation consent dialog or a busy Terminal would freeze the
+    // island (hover poll, retirement, everything) if they ran on the main thread
+    // (H-APP-2). Compute off-main; outcomes are reported back on main, and the user
+    // hears an immediate "opening…" so the click never feels ignored.
+    private var focusInFlight = false
+
     private func open(_ slot: Slot) {
-        guard let file = slot.file else { return }
+        guard let file = slot.file, !focusInFlight else { return }
+        focusInFlight = true
         let project = SessionPresentation.projectName(project: file.project, cwd: file.cwd)
-        let result = FocusEngine.focus(handle: file.handle, cwd: file.cwd, project: project,
-                                       sessionID: file.session, agent: file.agent)
-        store?.report(focus: FocusEngine.lastPermissionError ?? result.message)
-        FocusEngine.lastPermissionError = nil
-        if result.succeeded {
-            interaction.collapse()
-            syncExpansion()
+        store?.report(focus: "Opening \(project)…")
+        DispatchQueue.global(qos: .userInitiated).async {
+            let result = FocusEngine.focus(handle: file.handle, cwd: file.cwd, project: project,
+                                           sessionID: file.session, agent: file.agent)
+            let permissionError = FocusEngine.lastPermissionError
+            FocusEngine.lastPermissionError = nil
+            DispatchQueue.main.async { [weak self] in
+                guard let self else { return }
+                self.focusInFlight = false
+                self.store?.report(focus: permissionError ?? result.message)
+                if result.succeeded {
+                    self.interaction.collapse()
+                    self.syncExpansion()
+                }
+            }
         }
     }
 
     private func resume(_ session: HistoricalSession) {
-        let result = ResumeEngine.resume(session)
-        store?.report(focus: result.message)
-        if result.succeeded {
-            history.markOpened(session.id)
-            interaction.collapse()
-            syncExpansion()
+        guard !focusInFlight else { return }
+        focusInFlight = true
+        store?.report(focus: "Resuming \(session.title)…")
+        DispatchQueue.global(qos: .userInitiated).async {
+            let result = ResumeEngine.resume(session)
+            DispatchQueue.main.async { [weak self] in
+                guard let self else { return }
+                self.focusInFlight = false
+                self.store?.report(focus: result.message)
+                if result.succeeded {
+                    self.history.markOpened(session.id)
+                    self.interaction.collapse()
+                    self.syncExpansion()
+                }
+            }
         }
     }
 
