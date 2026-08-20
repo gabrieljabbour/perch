@@ -26,6 +26,13 @@ enum IslandMetrics {
     /// See All is explicit navigation rather than a hover expansion, so it can
     /// use more vertical space without making the quiet rail feel intrusive.
     static let libraryHeight: CGFloat = 640
+
+    /// The first-run greeting gets its own envelope, parallel to the library's: an
+    /// explicit, pinned surface may be taller than the hover overview, but never
+    /// grows past one fixed number either. 212 = two calm pages of real sentences
+    /// (measured via the fit harness) plus breathing room; "calm copy beats cramped
+    /// copy" was an owner directive.
+    static let welcomeHeight: CGFloat = 212
     static let railGutter: CGFloat = 8
 
     static let padV: CGFloat = 10
@@ -90,21 +97,27 @@ struct IslandLayout: Equatable {
     let signalCount: Int
     /// See All swaps in a larger fixed surface than the hover overview.
     let isLibrary: Bool
+    let isWelcome: Bool
 
-    init(visible: CGRect, slotCount: Int, signalCount: Int = 0, isLibrary: Bool = false) {
+    init(visible: CGRect, slotCount: Int, signalCount: Int = 0, isLibrary: Bool = false,
+         isWelcome: Bool = false) {
         self.visible = visible
         self.slotCount = slotCount
         self.signalCount = signalCount
         self.isLibrary = isLibrary
+        self.isWelcome = isWelcome
     }
 
     var collapsedHeight: CGFloat { IslandMetrics.collapsedHeight(slotCount: slotCount) }
 
     var expandedHeight: CGFloat {
-        isLibrary
+        // The greeting is an explicit, pinned navigation surface like the library:
+        // it owns one taller envelope, and hover can never grow/shrink it mid-read.
+        if isWelcome { return IslandMetrics.welcomeHeight }
+        return isLibrary
             ? IslandMetrics.libraryHeight
             : IslandMetrics.panelHeight(slotCount: slotCount, signalCount: signalCount,
-                                        expanded: true)
+                                       expanded: true)
     }
 
     var expandedWidth: CGFloat {

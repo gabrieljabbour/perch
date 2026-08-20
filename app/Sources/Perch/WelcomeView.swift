@@ -8,24 +8,24 @@ import SwiftUI
 /// body size that budget requires. OnboardingPrefsTests asserts both.
 enum WelcomeCopy {
     static let title1 = "Hi — I'm Perch."
-    static let sub1 = "One cube per AI session, on this edge."
-    /// The real tile palette as dots, so the legend teaches the colours the
-    /// rail actually uses: working blue, vermillion stuck, calm gray.
+    static let sub1 = "I keep an eye on your AI coding sessions. Each coloured cube on this edge is one conversation — you never have to hunt through terminal windows again."
+    /// The tile colour legend, teaching the palette the rail actually uses.
     static let legend1: [(Color, String)] = [
-        (Palette.working, "working · amber: needs you"),
-        (Palette.vermillion, "stuck — green: just done"),
-        (Color.gray.opacity(0.55), "open and calm — dimmer: ended"),
+        (Palette.working, "Blue — it's working on something right now."),
+        (Palette.confirm, "Amber — it's waiting for you to answer."),
+        (Palette.vermillion, "Red — it's stuck or something failed. Green — just finished, all good."),
+        (Color.gray.opacity(0.55), "Gray — open and calm. A faded cube is an ended one."),
     ]
-    static let arrival1 = "Open a session; its cube appears here in seconds."
+    static let arrival1 = "Open a session in Claude Code, Codex or Amplifier — its cube shows up here within seconds."
 
-    static let title2 = "Looking around"
+    static let title2 = "How to look around"
     static let bullets2 = [
-        "Hover this edge — the aligned session list.",
-        "Click a cube — detail, Open takes you back.",
-        "Right-click the rail — menus and this tour.",
-        "See all sessions — everything, searchable.",
+        "Hover anywhere on this edge to see what every session is doing at a glance.",
+        "Click a cube for its card — its status, what it's up to, and Open session to jump straight back to that terminal.",
+        "Right-click a cube or the rail for pinning, icons, tidying, and this tour.",
+        "See all sessions keeps your full history, searchable, so you can resume closed conversations.",
     ]
-    static let ethos2 = "I never interrupt. Amber means waiting — no hurry."
+    static let ethos2 = "I never interrupt. Amber simply waits until you look — no sounds, no badges, no hurry."
 
     static let gotIt = "Got it"
     static let next = "Next"

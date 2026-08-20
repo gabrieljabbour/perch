@@ -454,3 +454,13 @@ real-capture of the greeting) are queued on an unlock watcher and land in
 app's own probe (edgeGap=0, 312×152, expanded-and-stable with cursor away), which
 is the analytic layer — but the eyeball layer is pending, distinctive risk class,
 flagged honestly.
+## Onboarding copy revision (2026-08-20 morning, owner feedback)
+Owner feedback: the greeting copy was over-compressed into fragments ("Open takes
+you back."), not proper English — caused by a copy budget forcing single-line
+strings. Resolution, owner-directed: the greeting gains its own 212pt envelope
+(IslandMetrics.welcomeHeight — an explicit pinned surface like the library, not a
+hover-overview growth), and the copy was rewritten as full sentences with context.
+The element fit test (rendered fittingSize ≤ envelope) is the real gate; char caps
+are advisory. perch-check: 158/158 including the welcome scenario (flush,
+welcome-pinned, stable, no-clip). Battery v4 also landed overnight green:
+bezel 0/8 detached, greeting flush and stable with cursor away.

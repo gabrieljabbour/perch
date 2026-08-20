@@ -1,3 +1,5 @@
+import AppKit
+import SwiftUI
 import XCTest
 @testable import Perch
 
@@ -80,20 +82,33 @@ final class OnboardingPrefsTests: XCTestCase {
         XCTAssertTrue(prefs.shouldShowWelcome)
     }
 
-    // MARK: Copy budget — the greeting must fit the empty-fleet island (132pt
-    // of content height, no scrolling, island never grown). Every string fits
-    // on one 252pt line at the 9.5pt body size, so none may exceed 56 chars.
+    // MARK: Copy budget — the greeting owns a 212pt welcome envelope. These caps
+    // only keep titles single-line and the body comfortably small; the RENDER test
+    // below is the actual overflow gate. Owner directive: proper sentences beat
+    // fragments, so the budget serves the copy, never the other way around.
 
     func testWelcomeCopyFitsTheBudget() {
-        let strings = [WelcomeCopy.title1, WelcomeCopy.sub1, WelcomeCopy.arrival1,
-                       WelcomeCopy.title2, WelcomeCopy.ethos2,
-                       WelcomeCopy.gotIt, WelcomeCopy.next]
+        XCTAssertLessThanOrEqual(WelcomeCopy.title1.count, 34)
+        XCTAssertLessThanOrEqual(WelcomeCopy.title2.count, 34)
+        let body = [WelcomeCopy.sub1, WelcomeCopy.arrival1, WelcomeCopy.ethos2]
             + WelcomeCopy.legend1.map(\.1) + WelcomeCopy.bullets2
-
-        for string in strings {
-            XCTAssertLessThanOrEqual(string.count, 56, string)
+        for string in body {
+            // Loose cap; the render test below is the real overflow gate.
+            XCTAssertLessThanOrEqual(string.count, 164, string)
         }
-        XCTAssertEqual(WelcomeCopy.legend1.count, 3)
+        XCTAssertEqual(WelcomeCopy.legend1.count, 4)
         XCTAssertEqual(WelcomeCopy.bullets2.count, 4)
+        XCTAssertEqual(WelcomeCopy.gotIt, "Got it")
+        XCTAssertEqual(WelcomeCopy.next, "Next")
+    }
+
+    // MARK: Fit — the copy budget above guards char counts; this guards what
+    // actually matters: the rendered greeting must fit its envelope. A layout
+    // refactor that grows content past it fails here, not on a user's screen.
+    func testWelcomeViewFitsTheWelcomeEnvelope() {
+        let host = NSHostingView(rootView: WelcomeView(onDismiss: {}))
+        let fit = host.fittingSize
+        XCTAssertLessThanOrEqual(fit.height, IslandMetrics.welcomeHeight - RailWindow.padV * 2,
+                                 "greeting must never outgrow the welcome envelope")
     }
 }

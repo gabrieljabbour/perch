@@ -186,7 +186,9 @@ struct RailView: View {
         let islandW = libraryMode ? RailWindow.libraryWidth
             : (expanded ? RailWindow.expandedWidth : RailWindow.collapsedWidth)
         let records = railRecords
-        let islandH = libraryMode ? RailWindow.libraryHeight : RailWindow.panelHeight(
+        let welcome = interaction.state == .welcome
+        let islandH = welcome ? RailWindow.welcomeHeight
+            : libraryMode ? RailWindow.libraryHeight : RailWindow.panelHeight(
             slotCount: records.count,
             signalCount: store.attentionQueue.count,
             expanded: expanded
@@ -338,7 +340,8 @@ struct RailView: View {
         .padding(.trailing, RailWindow.railStripW + RailWindow.railGutter)
         .frame(
             width: libraryMode ? RailWindow.libraryWidth : RailWindow.expandedWidth,
-            height: libraryMode ? RailWindow.libraryHeight : RailWindow.panelHeight(
+            height: interaction.state == .welcome ? RailWindow.welcomeHeight
+                : libraryMode ? RailWindow.libraryHeight : RailWindow.panelHeight(
                 slotCount: railRecords.count,
                 signalCount: store.attentionQueue.count,
                 expanded: true
@@ -471,6 +474,7 @@ final class RailWindow {
     static let expandedWidth = IslandMetrics.expandedWidth
     static let libraryWidth = IslandMetrics.libraryWidth
     static let libraryHeight = IslandMetrics.libraryHeight
+    static let welcomeHeight = IslandMetrics.welcomeHeight
     static var railStripW: CGFloat { collapsedWidth }
     static let railGutter = IslandMetrics.railGutter
 
@@ -1141,7 +1145,8 @@ final class RailWindow {
         IslandLayout(visible: (screen ?? pinnedScreen).visibleFrame,
                      slotCount: railRecords.count,
                      signalCount: store?.attentionQueue.count ?? 0,
-                     isLibrary: isLibrarySurface)
+                     isLibrary: isLibrarySurface,
+                     isWelcome: interaction.state == .welcome)
     }
 
     private var currentExpandedWidth: CGFloat { currentLayout().expandedWidth }
