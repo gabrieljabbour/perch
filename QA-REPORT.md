@@ -473,3 +473,9 @@ the copy — IslandMetrics.welcomeHeight = 228, sized by measuring the pages, no
 the old empty-fleet budget. Rendered-fit test asserts every page stays within it
 forever. 58/58 tests, 158/158 checks, live screenshot at
 ~/Desktop/perch-shots/onboarding-page1-new.png.
+## Greeting sizing, final (2026-08-20, owner: expand to whatever size needed)
+welcomeHeight now 320 with body 12.5pt / title 17pt. Pixel-measured on the live
+surface: text renders within a ~310pt island with clear space at the bottom —
+no more truncation (was ~218pt content in a 228pt shell). 58/58 tests; the
+greeting sizing commits are 443a512 + f952e75. Console re-locked mid-verification;
+perch-check rerun queued for next unlock.
