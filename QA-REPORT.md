@@ -624,3 +624,14 @@ env knob removes that blind spot permanently.
   MacBook Air with a Dock, which is where the friend's report came from.
 - BUG-VIS-1 (island reads detached ~140-180ms mid-expansion) untouched: it still
   wants the sub-frame sampling probe before anyone edits the animation path.
+
+## Resting lean removed (2026-08-20, owner report)
+
+Owner: "the cube that is orange right now is not aligned fully and a little shifted
+to the left." Not a layout bug — `RailWindow.swift` offset the head of the attention
+queue 2pt out of the wall permanently, and the amber cube was the queue head. At
+rest a single cube sitting 2pt left of the column reads as a misaligned cube, not as
+"this one wants you"; colour and the glyph already carry that. The lean is now purely
+a hover response, where 2pt is legible as motion. 178/178 checks, 66/66 tests, and
+photographed at rest with an amber cube in the fleet
+(`~/Desktop/perch-shots/lean-amber-after.png`): all four cube edges flush.

@@ -288,8 +288,7 @@ struct RailView: View {
     /// Tiles are a MAP. The signal rows beside them are a QUEUE (priority-ordered).
     /// The map is what keeps the display honest; the queue answers "what next".
     private var strip: some View {
-        let leaning = store.attentionQueue.first?.id
-        return VStack(spacing: RailWindow.eyeGap) {
+        VStack(spacing: RailWindow.eyeGap) {
             EyesView(eyes: eyes)
                 .contentShape(Rectangle())
                 .onTapGesture {
@@ -316,12 +315,20 @@ struct RailView: View {
                             .allowsHitTesting(false)
                     )
                     .opacity(tileIncludedByLens(slot) ? 1 : 0.22)
-                    // The lean: the head of the queue — or whatever the cursor is on
-                    // — leans 2pt out of the wall. It moves into the capsule's 6pt
-                    // padding, so unlike rotating the capsule it can never clip.
-                    .offset(x: (hovered || slot.id == leaning) ? -2 : 0)
+                    // The lean: whatever the cursor is on leans 2pt out of the wall.
+                    // It moves into the capsule's 6pt padding, so unlike rotating the
+                    // capsule it can never clip.
+                    //
+                    // The HEAD OF THE ATTENTION QUEUE used to lean too, permanently.
+                    // At rest that does not read as "this one wants you" — a single
+                    // cube sitting 2pt left of a column of others reads as a
+                    // misaligned cube, which is what the owner reported on
+                    // 2026-08-20. Colour and the glyph already carry that meaning.
+                    // The lean is now purely a response to the cursor, which is the
+                    // only case where a 2pt shift is legible as motion rather than
+                    // as a defect.
+                    .offset(x: hovered ? -2 : 0)
                     .animation(.easeInOut(duration: 0.2), value: hovered)
-                    .animation(.easeInOut(duration: 0.25), value: leaning)
                 }
             }
             Spacer(minLength: 0)
