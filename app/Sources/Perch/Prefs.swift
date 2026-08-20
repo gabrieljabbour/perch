@@ -130,14 +130,20 @@ final class Prefs: ObservableObject {
         save()
     }
 
-    /// Persists a validated short title at the most specific stable key.
+    /// Persists a validated short title on the session key ONLY.
     /// Returns false without changing preferences when the value or session has no
     /// valid identity, which lets a future editor keep invalid input on screen.
+    ///
+    /// Never falls back to a folder/project key: a rename stored at `cwd:` poisons
+    /// every future chat opened from that folder — the owner hit this live when a
+    /// rename landed on `cwd:~` and every new session displayed that old title
+    /// (there is also no UI affordance to clear an alias, so the poisoning was
+    /// permanent). Failing the rename is honest; a global mislabel is not.
     @discardableResult
     func setAlias(_ value: String, for f: SessionFile) -> Bool {
         guard let alias = Self.validatedAlias(value),
-              let key = Self.primaryAliasKey(for: f) else { return false }
-        store.aliases[key] = alias
+              !f.session.isEmpty else { return false }
+        store.aliases["session:" + f.session] = alias
         save()
         return true
     }

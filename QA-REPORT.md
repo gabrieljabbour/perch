@@ -395,3 +395,11 @@ similar" warning), treat as HIGH.
 - d7cd8ff overview ScrollView + scroll-aware hover targeting
 - e6360c5 async Open Session/Resume; stderr drain; honest app-launch results
 - e757169 regression tests + demo path scrub
+## Post-publication finding — closed (2026-08-19 22:2x)
+**"Every new chat is titled 'Perch'"** — live diagnosis: a manual rename had been
+stored at `cwd:/Users/GabrielJabbour` (folder-level alias), so every new session
+opened from the home directory inherited it. There was also no UI affordance to
+clear an alias, making it permanent. Fix: the stale alias was removed from
+prefs.json (backup saved), and `Prefs.setAlias` now refuses to persist a rename
+without a session identity — folder/project-level title aliases can never be
+written by the rename flow again. Regression test added (30/30 pass).

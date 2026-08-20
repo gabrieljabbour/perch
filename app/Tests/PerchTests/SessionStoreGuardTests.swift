@@ -77,3 +77,15 @@ final class SessionStoreGuardTests: XCTestCase {
         XCTAssertEqual(store.slots.first?.file?.event ?? .ended, .ended)
     }
 }
+
+@MainActor
+final class PrefsRenameGuardTests: XCTestCase {
+    /// A rename must never persist to a folder-level key: that poisoned every future
+    /// chat opened from the same folder (owner hit this live: all new chats titled
+    /// "Perch", with no UI affordance to clear it).
+    func testRenameWithNoSessionIdentityFailsClosed() {
+        let f = SessionFile(session: "", agent: "claude-code", project: "p", cwd: "/Users/test", event: .idle)
+        XCTAssertFalse(Prefs.shared.setAlias("Perch", for: f),
+                       "rename without a session id must not persist to a folder key")
+    }
+}
