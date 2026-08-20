@@ -114,6 +114,40 @@ relayout's want-vs-got frame), and hold these invariants:
    remember `NSEvent.mouseLocation` is Cocoa (y-up) while `CGDisplayBounds` is
    y-down.
 
+### Where each invariant is actually enforced
+
+The five above are not all the same kind of claim, and treating them as one kind
+is what made *all* geometry work feel expensive — `tools/perch-check` boots the
+real app and enumerates real displays, so nothing could be checked on a locked
+console, on a contributor's machine, or in CI.
+
+- **1, 3, 4 are arithmetic.** They live in `IslandLayout` / `IslandMetrics`
+  (`Geometry.swift`) and are asserted in `IslandLayoutTests` against synthetic
+  screens — four display shapes x 0...40 slots, headless, in milliseconds. Both
+  historical bugs are covered by mutation: delete the `minGrow` floor and
+  `testExpansionNeverShrinksTheIsland` fails; derive the hover zone from the
+  current state alone and `testHoverZoneOnlyEverGrows` fails.
+- **2 and 5 are framework traps, not rules.** `@Published` firing on willSet and
+  the Cocoa/CoreGraphics y-flip are facts about AppKit; a doc bullet is the
+  weakest possible enforcement. They stay in `RailWindow`, at the subscription
+  and the coordinate conversion, where the code has to touch them.
+- **Only the optical tier genuinely needs pixels** — bezel adhesion, BUG-VIS-1,
+  tilt. That is what still requires a human at an unlocked screen, and it is a
+  much smaller surface than "all geometry".
+
+`IslandLayoutTests.testMatchesPreRefactorGeometry` pins six configurations to
+values computed from the original inline formulas (commit `fb853df`). It exists
+so the extraction can be proven behaviour-preserving; do not "fix" those numbers
+if they start failing, find out what changed.
+
+Note the phrasing of 1 and 3 is about *mechanism* (top edge pinned, growth
+downward) and both mechanisms are scheduled to change: BACKLOG 1.1 turns the top
+pin into a centre pin, and placement presets kill the right-edge assumption. What
+must survive both is the *content*: the island stays welded to its edge, the
+hover zone never shrinks, and expansion never removes pixels from under the
+cursor that caused it. `testTopRightCornerIsIdenticalInBothStates` is the test to
+update deliberately when that day comes, rather than to discover broken.
+
 ## Click a tile, land in that terminal (Phase 1)
 
 `handle` (ASE v1.1, optional) says where a session physically lives. The Claude Code

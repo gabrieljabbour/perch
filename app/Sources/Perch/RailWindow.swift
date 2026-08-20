@@ -463,27 +463,25 @@ struct RailView: View {
 /// (no agents -> no island -> bird flew away).
 @MainActor
 final class RailWindow {
-    static let collapsedWidth: CGFloat = 36
-    /// 312 = the approved 252pt unified content column, its 16pt inset, the
-    /// 36pt tile strip that stays pinned to the bezel, and an 8pt gutter.
-    static let expandedWidth: CGFloat = 312
-    static let libraryWidth: CGFloat = 520
-    /// See All is explicit navigation rather than a hover expansion, so it can
-    /// use more vertical space without making the quiet rail feel intrusive.
-    static let libraryHeight: CGFloat = 640
+    // The numbers themselves live in IslandMetrics (Geometry.swift), where they
+    // can be exercised without a window, a display, or an unlocked console. These
+    // forward so every existing RailWindow.<metric> call site keeps working, and
+    // so there is still exactly one definition of each.
+    static let collapsedWidth = IslandMetrics.collapsedWidth
+    static let expandedWidth = IslandMetrics.expandedWidth
+    static let libraryWidth = IslandMetrics.libraryWidth
+    static let libraryHeight = IslandMetrics.libraryHeight
     static var railStripW: CGFloat { collapsedWidth }
-    static let railGutter: CGFloat = 8
+    static let railGutter = IslandMetrics.railGutter
 
-    static let padV: CGFloat = 10
-    static let padH: CGFloat = 6
-    static let eyeH: CGFloat = 14
-    static let eyeGap: CGFloat = 8
-    static let tileH: CGFloat = 24
-    static let tileGap: CGFloat = 6
-    /// Overview rows share the exact rail pitch so every centerline matches.
-    static let expandedRowH: CGFloat = tileH + tileGap
-    /// Expansion always grows downward enough to read as a real surface change.
-    static let minGrow: CGFloat = 38
+    static let padV = IslandMetrics.padV
+    static let padH = IslandMetrics.padH
+    static let eyeH = IslandMetrics.eyeH
+    static let eyeGap = IslandMetrics.eyeGap
+    static let tileH = IslandMetrics.tileH
+    static let tileGap = IslandMetrics.tileGap
+    static let expandedRowH = IslandMetrics.expandedRowH
+    static let minGrow = IslandMetrics.minGrow
 
     // MARK: Motion policy
 
@@ -730,7 +728,8 @@ final class RailWindow {
         // expanded-sized, so using it would make the trigger 236pt wider than
         // anything visible and expand the island from a fifth of the way across
         // the screen.
-        islandRect.union(collapsedRect).insetBy(dx: -6, dy: -6)
+        islandRect.union(collapsedRect)
+            .insetBy(dx: -IslandMetrics.hoverMargin, dy: -IslandMetrics.hoverMargin)
     }
 
     /// Frame equality with a 1pt tolerance, because AppKit rounds a window frame
@@ -952,36 +951,20 @@ final class RailWindow {
         // bezel at every instant, by construction. tools/perch-bezel measures it
         // optically; the analytic checks cannot see inside SwiftUI's layout.
         let expanded = store.islandExpanded
-        let count = railRecords.count
-        let collapsedH = Self.collapsedHeight(slotCount: count)
-        // The panel is sized for the EXPANDED state regardless of hover, so its
-        // size depends only on the fleet — never on hover.
-        let expandedH = currentExpandedHeight
-        // One geometry funnel: `visible` for BOTH axes (a right-edge Dock moves
-        // visibleFrame.maxX, and mixing it with frame.maxX put the island under
-        // the Dock). The island's top-right corner is the fixed point of the whole
-        // layout: (visible.maxX, anchorTop), identical in both states.
-        let visible = screen.visibleFrame
-        let anchorTop = min(visible.midY + collapsedH / 2, visible.maxY - Self.slackTop)
-
-        let panelW = RailWindow.libraryWidth + Self.slackLeft
-        let panelH = expandedH + Self.slackTop + Self.slackBottom(islandHeight: expandedH)
-        let panelTop = anchorTop + Self.slackTop
-        let panelY = max(panelTop - panelH, visible.minY + 8)
-        let frame = NSRect(x: visible.maxX - panelW, y: panelY,
-                           width: panelW, height: panelTop - panelY)
-
-        /// Where the island is actually DRAWN, per state, in screen coords. This —
-        /// not the panel — is what hover and the eyes key off, and what the checker
-        /// asserts on: the panel now carries up to 236pt of transparent slack, and
-        /// asserting on it would hide a drifting island entirely.
-        func islandRect(expanded: Bool) -> NSRect {
-            let w = expanded ? currentExpandedWidth : RailWindow.collapsedWidth
-            let h = expanded ? expandedH : collapsedH
-            return NSRect(x: visible.maxX - w, y: anchorTop - h, width: w, height: h)
-        }
-        collapsedRect = islandRect(expanded: false)
-        expandedRect = islandRect(expanded: true)
+        // ONE geometry funnel. Every number below is arithmetic over the pinned
+        // screen's visibleFrame and the fleet count, and it all lives in
+        // IslandLayout (Geometry.swift) so it can be asserted headlessly. The
+        // panel is sized for the EXPANDED state regardless of hover, so its size
+        // depends only on the fleet — never on hover. The island's top-right
+        // corner, (visible.maxX, anchorTop), is the fixed point of the layout and
+        // is identical in both states.
+        let layout = currentLayout(screen: screen)
+        let frame = layout.panelFrame
+        // The DRAWN island, per state — not the panel. The panel carries up to
+        // 236pt of transparent slack, so asserting on it would hide a drifting
+        // island entirely.
+        collapsedRect = layout.collapsedRect
+        expandedRect = layout.expandedRect
         // IDEMPOTENT: one funnel computes the desired state and applies it
         // atomically. The desired frame is now a pure function of the fleet.
         let onScreen = panel.isVisible
@@ -1010,7 +993,7 @@ final class RailWindow {
 
     /// Collapsed island height: the eye row plus the fixed-position tile stack.
     static func collapsedHeight(slotCount n: Int) -> CGFloat {
-        padV * 2 + eyeH + eyeGap + CGFloat(n) * tileH + CGFloat(max(n - 1, 0)) * tileGap
+        IslandMetrics.collapsedHeight(slotCount: n)
     }
 
     /// Transparent slack around the island inside its panel.
@@ -1027,10 +1010,10 @@ final class RailWindow {
     /// and snapped back — it was being POSITIONED by centre alignment from an
     /// animating size instead of anchored. Growth must be leftward and downward
     /// from a fixed corner, so all the give lives on the left and the bottom.
-    static let slackLeft: CGFloat = 12
-    static let slackTop: CGFloat = 4                     // rounding headroom only
+    static let slackLeft = IslandMetrics.slackLeft
+    static let slackTop = IslandMetrics.slackTop
     static func slackBottom(islandHeight: CGFloat) -> CGFloat {
-        islandHeight * 0.10 + 8                          // the 1.08 stretch, downward
+        IslandMetrics.slackBottom(islandHeight: islandHeight)
     }
 
     /// Single source of truth for island height - used by BOTH the panel and
@@ -1045,14 +1028,7 @@ final class RailWindow {
     /// re-hovered it, at 4Hz. That was the "it jumps to the middle of the
     /// screen" bug. The floor below is load-bearing, not cosmetic.
     static func panelHeight(slotCount n: Int, signalCount: Int, expanded: Bool) -> CGFloat {
-        let collapsed = collapsedHeight(slotCount: n)
-        if !expanded { return collapsed }
-        _ = signalCount // Kept in the API so existing probes retain their schema.
-        // Overview/detail/rename share one height. It scales only with the stable
-        // fleet count, is capped so the overview scrolls instead of taking over the
-        // screen, and never changes as the user navigates inside the surface.
-        let unified = min(420, 152 + CGFloat(min(n, 6)) * 42)
-        return max(unified, collapsed + minGrow)
+        IslandMetrics.panelHeight(slotCount: n, signalCount: signalCount, expanded: expanded)
     }
 
     private func syncExpansion() {
@@ -1114,19 +1090,25 @@ final class RailWindow {
         return history.railRecords(liveSlots: store.slots, now: store.now)
     }
 
-    private var currentExpandedWidth: CGFloat {
-        switch interaction.state {
-        case .library: return Self.libraryWidth
-        default: return Self.expandedWidth
-        }
+    /// See All swaps in a larger fixed surface than the hover overview.
+    private var isLibrarySurface: Bool {
+        if case .library = interaction.state { return true }
+        return false
     }
 
-    private var currentExpandedHeight: CGFloat {
-        if case .library = interaction.state { return Self.libraryHeight }
-        return Self.panelHeight(slotCount: railRecords.count,
-                                signalCount: store?.attentionQueue.count ?? 0,
-                                expanded: true)
+    /// The live inputs to the pure layout — the pinned screen, the fleet, and which
+    /// surface is showing. Everything past this point is arithmetic, which is the
+    /// whole reason it lives in Geometry.swift instead of here.
+    private func currentLayout(screen: NSScreen? = nil) -> IslandLayout {
+        IslandLayout(visible: (screen ?? pinnedScreen).visibleFrame,
+                     slotCount: railRecords.count,
+                     signalCount: store?.attentionQueue.count ?? 0,
+                     isLibrary: isLibrarySurface)
     }
+
+    private var currentExpandedWidth: CGFloat { currentLayout().expandedWidth }
+
+    private var currentExpandedHeight: CGFloat { currentLayout().expandedHeight }
 }
 
 /// MacBook-notch silhouette: convex tip corners at the notch's own radius, and
