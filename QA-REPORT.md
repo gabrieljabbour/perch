@@ -1563,3 +1563,25 @@ That is the free "clear the highlight" signal the research pass identified, obse
 working in the wild. The resolve path was verified separately against a synthetic
 registry (QA §16); confirming it against the live one needs an unlocked screen with a
 terminal in front, which is queued in the morning watcher.
+
+## Where the last 2% of idle CPU actually is — a negative result
+
+Tried and REVERTED: throttling the 1Hz registry scan to 0.2Hz while the display sleeps,
+with an immediate catch-up on wake. Measured 2.26% -> 2.12% of a core: 0.14 points for
+two new moving parts (a tick counter, a wake-path refresh) and up to 5s of staleness in
+a path whose whole job is being truthful. Not worth it, and not the kind of change to
+keep on an unverified wake path, so it is gone.
+
+The profiler then explained why. After the three real fixes, Perch's own code barely
+appears in an idle sample: the busiest Perch frame is `RailView.body` at 51 of ~7,500
+samples (0.7%), and everything above it is `NSRunLoop` and the main-loop scaffolding.
+The remaining ~2% is the cost of having a live window with a 1Hz publisher at all, not
+of anything Perch computes.
+
+Getting materially below it would mean not having a live SwiftUI window while the screen
+is off — ordering the panel out entirely and rebuilding on wake. That is a real option
+and a real behavioural change (first-frame latency on wake, and the hover zone stops
+existing while it is gone), so it belongs to a decision rather than to a night of
+tuning. Recorded here with the numbers so the decision can be made on evidence.
+
+Verified after reverting: 127/127 Swift tests, live app running.
