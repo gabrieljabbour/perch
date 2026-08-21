@@ -877,3 +877,58 @@ can settle. Flagged rather than claimed.
 Also fixed while in here: the roster reserved 44pt of width for the cube strip on
 every edge, which on a horizontal edge shoved the rows to one side with dead space
 against the far wall — the gutter now follows the strip.
+
+## Placement, second pass: the pixels disagreed with the probe (2026-08-21, night)
+
+The analytic layer was green and `perch-check` reported 214/214 — and the horizontal
+edges were still visibly wrong. Four bugs, every one of them invisible to a check that
+asserts on the COMPUTED rect, which is the whole argument for the eyeball pass:
+
+1. **The island was pinned to the panel's top-trailing corner regardless of edge.**
+   The bottom placement's pill was computed at the screen's bottom edge and DRAWN
+   ~300pt above it, at the top of a 354pt panel; the top placement's pill was drawn
+   ~97pt right of its own centre. `RailView.slackEdge` / `islandAlignment` now follow
+   the placement.
+2. **The face's extent was its height, not its width.** Sideways the eyes are 29pt
+   across (two 12pt eyes and the 5pt between them), not 14pt tall, so the pill was
+   sized 15pt short and the last cube was pushed past the silhouette.
+   `IslandMetrics.railExtent(horizontal:)` now allocates the right one, and the view
+   pins the face to the same number instead of letting it grow greedily.
+3. **The `Spacer` cost a stack gap sideways.** It exists to push cubes to the top of a
+   vertical rail, which has slack to give. On a horizontal pill, where content equals
+   the pill exactly, its `eyeGap` of spacing was 8pt the arithmetic had not allocated,
+   and SwiftUI recovered them by squeezing the face — half the first eye left the
+   screen. It is now vertical-rail only.
+4. **The overflow pip was drawn but not measured.** It takes a cube's slot in the
+   strip, so the strip ran exactly one 30pt pitch longer than the silhouette sized
+   from it — same squeeze, same clipped eye.
+
+## Notch fusion (owner requirement)
+
+Owner: *"if it's by the notch on the top, I want it to really be part of the notch —
+right now it's below the notch. If it's not possible then don't make the top an
+option."*
+
+It is possible, and it is now done. Measured on this Mac: `frame` is 1728x1117,
+`visibleFrame` is 1690x1084, `safeAreaInsets.top` is 32, and the notch is **185x32 at
+x 771-956** (derived from the two auxiliary menu-bar areas, never hard-coded).
+
+The top placement previously welded to `visibleFrame.maxY`, which is 33pt BELOW the
+physical top — hence "below the notch". It now welds to `full.maxY` (the display's real
+frame, menu-bar row included) via `IslandLayout.weldLine`, and:
+
+- the collapsed pill is never narrower than the notch (`max(strip, notch.width)`) — a
+  narrower pill shows the cutout's shoulders sticking out either side and the illusion
+  dies;
+- its depth carries a `notchInset` equal to the notch's height, and the silhouette
+  covers that band while the CONTENT is pushed below it, because pixels behind a
+  physical cutout do not exist;
+- the panel reaches `full.maxY` too, or the window would clip the very rows that make
+  it fuse.
+
+Verified on screen (`~/Desktop/perch-shots/notch-fused.png`): island 185x68 at
+(771, 1049), i.e. top edge exactly on 1117, width exactly the notch's, cubes sitting
+below the cutout line. Black pill against black cutout, flush — it reads as the notch
+extended downward. So `top` stays an option.
+
+90/90 tests still green (the vertical-edge golden values never moved).

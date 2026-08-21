@@ -94,6 +94,29 @@ enum IslandMetrics {
     /// `showEyes: false` removes the face's row AND its gap, because a rail with an
     /// empty 22pt band at the top reads as a rendering bug rather than as a setting.
     /// The default keeps every existing call site and golden value unchanged.
+    /// The face's size ALONG the edge. Sideways it is the eyes' combined width — two
+    /// 12pt eyes and the 5pt between them — not their 14pt height. Getting this wrong
+    /// by 15pt is not cosmetic: the pill is sized from this number, so the strip's
+    /// last cube gets pushed past the silhouette's end and clipped.
+    static let faceWidth: CGFloat = 29
+
+    /// Clearance at each END of the strip.
+    ///
+    /// A horizontal pill needs more than a vertical rail does, and it is not taste:
+    /// both ends are rounded by `tipRadius`/`fillet`, and on a horizontal edge the
+    /// content runs INTO those curves. At `padV` the strip's extent came out exactly
+    /// equal to its content, so the first eye lost its outer pixels to the curve on a
+    /// crowded pill. 14 leaves the curve its own space.
+    static func railEndPad(horizontal: Bool) -> CGFloat { horizontal ? 14 : padV }
+
+    /// Length of the collapsed strip along its edge.
+    static func railExtent(cubeCount n: Int, showEyes: Bool = true,
+                           horizontal: Bool = false) -> CGFloat {
+        let face = showEyes ? (horizontal ? faceWidth : eyeH) + eyeGap : 0
+        return railEndPad(horizontal: horizontal) * 2 + face
+            + CGFloat(n) * tileH + CGFloat(max(n - 1, 0)) * tileGap
+    }
+
     static func collapsedHeight(slotCount n: Int, showEyes: Bool = true) -> CGFloat {
         let face = showEyes ? eyeH + eyeGap : 0
         return padV * 2 + face + CGFloat(n) * tileH + CGFloat(max(n - 1, 0)) * tileGap
@@ -194,6 +217,11 @@ struct IslandLayout: Equatable {
     /// Which screen edge Perch is welded to. Defaults to `.right`, which is what
     /// every pre-placement call site and every golden value assumes.
     let edge: IslandEdge
+    /// The display's FULL frame, including the menu bar row that `visibleFrame`
+    /// excludes. Only the top placement uses it, and it is what lets the island reach
+    /// the physical top of the screen instead of starting 32pt below it. Defaults to
+    /// `visible`, which is exactly the old behaviour for every other edge.
+    let full: CGRect
     /// The built-in display's notch, in screen coordinates, when the island is on the
     /// top edge of a display that has one. The top placement is supposed to read as
     /// the notch itself growing, so the collapsed pill is never narrower than the
@@ -216,8 +244,10 @@ struct IslandLayout: Equatable {
 
     init(visible: CGRect, slotCount: Int, signalCount: Int = 0,
          surface: IslandSurface = .overview, contentHeight: CGFloat? = nil,
-         showEyes: Bool = true, edge: IslandEdge = .right, notch: CGRect? = nil) {
+         showEyes: Bool = true, edge: IslandEdge = .right, notch: CGRect? = nil,
+         full: CGRect? = nil) {
         self.visible = visible
+        self.full = full ?? visible
         self.edge = edge
         self.notch = notch
         self.slotCount = slotCount
@@ -225,6 +255,32 @@ struct IslandLayout: Equatable {
         self.surface = surface
         self.contentHeight = contentHeight
         self.showEyes = showEyes
+    }
+
+    /// How much of the island's depth is the NOTCH's own band — the strip of screen
+    /// the physical cutout occupies, where nothing can be drawn.
+    ///
+    /// The top placement is supposed to BE the notch, not sit under it. So the
+    /// silhouette starts at the true top of the display (`full.maxY`) and the first
+    /// `notchInset` points of it are deliberately hidden behind the cutout: black
+    /// against black, the pill reads as the notch growing downward. Cubes are pushed
+    /// past that band, because a cube drawn inside it would simply not exist.
+    ///
+    /// Zero on every other edge, and on a display with no notch — there the top
+    /// placement is an ordinary pill welded over the menu bar row.
+    var notchInset: CGFloat {
+        guard edge == .top, let notch else { return 0 }
+        return notch.height
+    }
+
+    /// The line the island is welded to, along the depth axis.
+    var weldLine: CGFloat {
+        switch edge {
+        case .top: return full.maxY          // the physical top, menu bar row included
+        case .bottom: return visible.minY
+        case .right: return visible.maxX
+        case .left: return visible.minX
+        }
     }
 
     var isLibrary: Bool { surface == .library }
@@ -236,9 +292,22 @@ struct IslandLayout: Equatable {
     /// `collapsedExtent` is the honest name and this is its alias.
     var collapsedHeight: CGFloat { collapsedExtent }
 
-    /// Length of the collapsed strip ALONG the edge, for the cubes that fit.
+    /// Length of the collapsed strip ALONG the edge.
+    ///
+    /// The "+N" pip occupies a cube's slot in the DRAWN strip, so it has to occupy one
+    /// here too. Measuring only the cubes left the strip exactly one pitch longer than
+    /// the silhouette sized from this number, and SwiftUI paid for the difference by
+    /// squeezing the face — half the first eye disappeared off the end of a crowded
+    /// pill. `visibleCubeCount` already holds a slot back for the pip, so this can
+    /// never exceed `maxCollapsedExtent`.
     var collapsedExtent: CGFloat {
-        IslandMetrics.collapsedHeight(slotCount: visibleCubeCount, showEyes: showEyes)
+        let drawn = visibleCubeCount + (hasCubeOverflow ? 1 : 0)
+        let strip = IslandMetrics.railExtent(cubeCount: drawn, showEyes: showEyes,
+                                            horizontal: edge.isHorizontal)
+        // A pill NARROWER than the notch cannot read as the notch: you would see the
+        // cutout's shoulders sticking out either side of it.
+        guard edge == .top, let notch else { return strip }
+        return max(strip, notch.width)
     }
 
     /// How much room the strip has along this edge before it would leave the screen.
@@ -249,7 +318,7 @@ struct IslandLayout: Equatable {
             // also retires the old "collapsed rail clips past ~35 cubes" bug: it now
             // overflows into a pip instead of off the screen.
             return max(visible.height - IslandMetrics.slackTop - IslandMetrics.bottomMargin,
-                       IslandMetrics.collapsedHeight(slotCount: 0, showEyes: showEyes))
+                       IslandMetrics.railExtent(cubeCount: 0, showEyes: showEyes))
         case .top, .bottom:
             return min(IslandMetrics.maxRailExtentHorizontal,
                        visible.width - IslandMetrics.hoverMargin * 2)
@@ -260,7 +329,8 @@ struct IslandLayout: Equatable {
     /// nothing is ever silently dropped, and the expanded overview lists all of them.
     var visibleCubeCount: Int {
         guard slotCount > 0 else { return 0 }
-        let overhead = IslandMetrics.collapsedHeight(slotCount: 0, showEyes: showEyes)
+        let overhead = IslandMetrics.railExtent(cubeCount: 0, showEyes: showEyes,
+                                               horizontal: edge.isHorizontal)
         let pitch = IslandMetrics.tileH + IslandMetrics.tileGap
         // The pip occupies one pitch of its own once it exists, so solve for the
         // count that leaves room for it rather than for one more cube.
@@ -355,9 +425,19 @@ struct IslandLayout: Equatable {
         case .top, .bottom:
             // Depth, not extent: the surface hangs off the strip into the full height
             // of the screen, so it is limited by the display, not by the anchor.
-            return max(visible.height - IslandMetrics.railThickness
-                        - IslandMetrics.slackTop - IslandMetrics.bottomMargin,
+            return max(weldLineToFarSide - notchInset - IslandMetrics.railThickness
+                        - IslandMetrics.bottomMargin,
                        IslandMetrics.minSurfaceHeight)
+        }
+    }
+
+    /// Room from the weld line to the opposite side of the usable screen.
+    var weldLineToFarSide: CGFloat {
+        switch edge {
+        case .top: return full.maxY - visible.minY
+        case .bottom: return visible.maxY - visible.minY
+        case .right: return visible.maxX - visible.minX
+        case .left: return visible.maxX - visible.minX
         }
     }
 
@@ -394,7 +474,7 @@ struct IslandLayout: Equatable {
         case .right, .left:
             return expandedWidth
         case .top, .bottom:
-            return IslandMetrics.railThickness + expandedHeight
+            return notchInset + IslandMetrics.railThickness + expandedHeight
         }
     }
 
@@ -402,22 +482,22 @@ struct IslandLayout: Equatable {
     /// what hover and the eyes key off: the panel carries transparent slack, so
     /// asserting on it would hide a drifting island.
     func islandRect(expanded: Bool) -> CGRect {
-        let depth = expanded ? expandedDepth : IslandMetrics.railThickness
+        let depth = expanded ? expandedDepth : notchInset + IslandMetrics.railThickness
         let extent = expanded ? expandedExtent : collapsedExtent
         switch edge {
         case .right:
             let top = expanded ? surfaceTop : anchorTop
-            return CGRect(x: visible.maxX - depth, y: top - extent,
+            return CGRect(x: weldLine - depth, y: top - extent,
                           width: depth, height: extent)
         case .left:
             let top = expanded ? surfaceTop : anchorTop
-            return CGRect(x: visible.minX, y: top - extent,
+            return CGRect(x: weldLine, y: top - extent,
                           width: depth, height: extent)
         case .top:
-            return CGRect(x: anchorCenterX - extent / 2, y: visible.maxY - depth,
+            return CGRect(x: anchorCenterX - extent / 2, y: weldLine - depth,
                           width: extent, height: depth)
         case .bottom:
-            return CGRect(x: anchorCenterX - extent / 2, y: visible.minY,
+            return CGRect(x: anchorCenterX - extent / 2, y: weldLine,
                           width: extent, height: depth)
         }
     }
@@ -454,10 +534,8 @@ struct IslandLayout: Equatable {
             let panelW = min(island.width + slackAlongDepth * 2, visible.width)
             let panelH = min(island.height + slackAhead + slackBehind, visible.height)
             let x = min(max(island.midX - panelW / 2, visible.minX), visible.maxX - panelW)
-            let y = edge == .top
-                ? visible.maxY - panelH + min(slackAhead, visible.maxY - island.maxY)
-                : max(visible.minY - slackBehind, visible.minY)
-            return CGRect(x: x, y: min(y, visible.maxY - panelH), width: panelW, height: panelH)
+            let y = edge == .top ? full.maxY - panelH : visible.minY
+            return CGRect(x: x, y: y, width: panelW, height: panelH)
         }
     }
 

@@ -277,13 +277,21 @@ struct RailView: View {
         // bulged 51pt past the window edge and got sliced. It is also the wrong
         // gesture: a celebration should not shove the list somebody is reading.
         .scaleEffect(y: surfaceIsExplicit ? 1.0 : stretchY, anchor: .top)
-        // Pin the TOP-RIGHT corner inside a panel whose size never changes on hover.
-        // Both together are what keep the right edge welded: a fixed corner in a
-        // fixed coordinate space. Either alone is not enough — with the panel
-        // resizing, SwiftUI animated this same layout in local coordinates and the
-        // island slid in from 224pt inboard.
-        .padding(.top, RailWindow.slackTop)
-        .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .topTrailing)
+        // Pin the island's WELDED corner (or edge) inside a panel whose size never
+        // changes on hover. Both together are what keep it welded: a fixed anchor in a
+        // fixed coordinate space. Either alone is not enough — with the panel resizing,
+        // SwiftUI animated this same layout in local coordinates and the island slid in
+        // from 224pt inboard.
+        //
+        // This alignment MUST follow the placement. Left at .topTrailing it pinned the
+        // bottom placement's pill to the top of a 354pt panel — the island was computed
+        // at the screen's bottom edge and drawn 300pt above it — and pushed the top
+        // placement's pill ~97pt right of its own centre. Both were invisible to the
+        // analytic checks, which assert on the computed rect: the probe and the pixels
+        // disagreed, which is exactly the class of bug perch-bezel exists for.
+        .padding(RailView.slackEdge(geometry.edge), RailWindow.slackTop)
+        .frame(maxWidth: .infinity, maxHeight: .infinity,
+               alignment: RailView.islandAlignment(geometry.edge))
         .animation(RailWindow.sizeAnimation(expanding: expanded), value: expanded)
         .animation(RailWindow.sizeAnimation(expanding: expanded), value: islandW)
         .onChange(of: store.queueClearTick) { _, _ in
@@ -322,6 +330,15 @@ struct RailView: View {
         }
     }
 
+    /// Which side of the panel carries the rounding-headroom slack: always the side
+    /// the island is welded to.
+    static func slackEdge(_ edge: IslandEdge) -> Edge.Set {
+        switch edge {
+        case .right, .left, .top: return .top
+        case .bottom: return .bottom
+        }
+    }
+
     /// Where the island's content is pinned inside its frame — the corner or edge
     /// that must not move when the island grows.
     static func islandAlignment(_ edge: IslandEdge) -> Alignment {
@@ -355,6 +372,12 @@ struct RailView: View {
             }
         case .top:
             VStack(spacing: 0) {
+                // The notch's own band: the silhouette covers it so the pill fuses
+                // with the cutout, but nothing may be DRAWN in it — those pixels are
+                // behind a hole in the display.
+                if let inset = geometry.layout?.notchInset, inset > 0 {
+                    Color.clear.frame(height: inset)
+                }
                 strip
                 if expanded {
                     rows
@@ -426,6 +449,12 @@ struct RailView: View {
             // 15Hz eye model. Hiding the view alone would keep paying for it.
             if prefs.showEyes {
                 EyesView(eyes: eyes)
+                    // EyesView is greedy along its own axis (maxWidth: .infinity), which
+                    // centres the face in a 36pt vertical strip and is exactly right
+                    // there. Sideways it ate the whole pill and pushed the cubes off the
+                    // end of the silhouette, where the window clipped them. Pin it to the
+                    // same width the extent arithmetic allocates.
+                    .frame(width: edge.isHorizontal ? IslandMetrics.faceWidth : nil)
                     .contentShape(Rectangle())
                     .onTapGesture {
                         interaction.pin()
@@ -473,9 +502,18 @@ struct RailView: View {
                 }
                 if hidden > 0 { overflowPip(hidden) }
             }
-            Spacer(minLength: 0)
+            // The spacer pushes the cubes to the top of a VERTICAL rail, which has
+            // slack to give. Sideways it costs a full `eyeGap` of stack spacing that
+            // railExtent() does not allocate, and on a crowded pill — where content
+            // equals the pill exactly — SwiftUI recovered those 8pt by squeezing the
+            // face, so the first eye lost half of itself off the end.
+            if !edge.isHorizontal { Spacer(minLength: 0) }
         }
-        .padding(edge.isHorizontal ? .horizontal : .vertical, RailWindow.padV)
+        // The extent padding must be the SAME number railExtent() allocates, or the
+        // strip and the silhouette sized from it disagree — which is how the eyes
+        // ended up clipped by the pill's rounded end.
+        .padding(edge.isHorizontal ? .horizontal : .vertical,
+                 IslandMetrics.railEndPad(horizontal: edge.isHorizontal))
         .padding(edge.isHorizontal ? .vertical : .horizontal, RailWindow.padH)
         .frame(width: edge.isHorizontal ? nil : RailWindow.collapsedWidth,
                height: edge.isHorizontal ? RailWindow.collapsedWidth : nil,
@@ -1545,7 +1583,8 @@ final class RailWindow {
                      contentHeight: currentContentHeight(),
                      showEyes: Prefs.shared.showEyes,
                      edge: resolvedEdge,
-                     notch: NotchGeometry.notch(of: screen ?? pinnedScreen))
+                     notch: NotchGeometry.notch(of: screen ?? pinnedScreen),
+                     full: (screen ?? pinnedScreen).frame)
     }
 
     private var currentExpandedWidth: CGFloat { currentLayout().expandedWidth }
