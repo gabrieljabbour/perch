@@ -118,3 +118,21 @@ final class SurfaceFitTests: XCTestCase {
         }
     }
 }
+
+/// The island must act on the FIRST click. AppKit spends a click on an inactive
+/// window activating it, and Perch's panel is a nonactivating panel that never
+/// becomes active, so that click was spent on nothing — every cube, row and button
+/// needed two clicks. `tools/perch-check`'s `first-click` scenario proves it end to
+/// end with a real click; this proves the override is still present, on any machine,
+/// with no Accessibility trust needed.
+final class FirstMouseTests: XCTestCase {
+    @MainActor
+    func testTheHostingViewAcceptsTheFirstMouse() {
+        let host = FirstMouseHostingView(rootView: Text("probe"))
+        XCTAssertTrue(host.acceptsFirstMouse(for: nil),
+                      "the island would need two clicks again")
+        XCTAssertFalse(NSHostingView(rootView: Text("probe")).acceptsFirstMouse(for: nil),
+                       "if AppKit's default changed, this fix may be redundant — "
+                       + "verify with tools/perch-check first-click before removing it")
+    }
+}

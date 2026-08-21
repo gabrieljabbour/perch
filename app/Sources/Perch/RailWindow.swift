@@ -617,7 +617,7 @@ final class RailWindow {
         panel.backgroundColor = .clear
         panel.hasShadow = false
         panel.ignoresMouseEvents = false
-        let host = NSHostingView(rootView: RailView(
+        let host = FirstMouseHostingView(rootView: RailView(
             store: store,
             history: history,
             eyes: eyes,
@@ -1328,6 +1328,27 @@ struct IslandShape: Shape {
 /// right-click either. Handling it at the panel and resolving the target with
 /// `slotUnderCursor` reuses the geometry that already drives hover, and needs no
 /// overlay at all.
+/// The island acts on the FIRST click, not the second.
+///
+/// AppKit's default is `acceptsFirstMouse == false`: a click on a window that is not
+/// active is spent activating that window and never reaches the view. Perch's panel
+/// is a `.nonactivatingPanel` that deliberately never becomes active, so "spent
+/// activating" means "spent on nothing" — the first click on a cube, an overview row,
+/// or See all was swallowed and the user had to click twice. It presented as "clicking
+/// a cube does nothing", which is how the owner reported it.
+///
+/// Measured before the fix, on a freshly launched app: click 1 produced no tap
+/// gesture at all, click 2 opened the card. `tools/perch-check`'s `first-click`
+/// scenario now asserts one click is enough.
+final class FirstMouseHostingView<Content: View>: NSHostingView<Content> {
+    override func acceptsFirstMouse(for event: NSEvent?) -> Bool { true }
+
+    @MainActor required init(rootView: Content) { super.init(rootView: rootView) }
+
+    @available(*, unavailable)
+    required init?(coder: NSCoder) { fatalError("not used: the island is built in code") }
+}
+
 final class IslandPanel: NSPanel {
     enum EventKind { case rightClick, leftClick }
 

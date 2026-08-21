@@ -648,3 +648,59 @@ Guarded by `testLegendSwatchesMatchTheCubeColours`, which compares each swatch t
 colour `TileView` returns for that event and fails if two lines share a swatch. 67/67
 tests, 177/177 checks, greeting re-photographed (`sizing-welcome-legend.png`);
 envelope unchanged at 399pt.
+
+---
+
+# SECTION 12 — The first click was always swallowed (2026-08-20)
+
+Owner report: "when you click the cube itself it should also bring up that session's
+info". Investigated as a possible missing feature; it is a shipped bug, and it was
+never about cubes.
+
+**Root cause: `acceptsFirstMouse` defaults to false.** AppKit spends a click on an
+inactive window activating that window, and never delivers it to the view. Perch's
+panel is a `.nonactivatingPanel` that deliberately never becomes active, so the first
+click was spent on nothing at all. Every click-driven surface — cubes, overview rows,
+See all, card buttons — needed two clicks, and the first one vanished silently.
+
+Measured on a freshly launched app, one cube, cursor hovering:
+
+```
+click 1 -> no tap gesture, island stays 236pt (overview)
+click 2 -> tap fires,      island becomes 242pt (the card)
+click 3 -> no-op (same session already selected)
+```
+
+Fix: `FirstMouseHostingView`, an `NSHostingView` subclass overriding
+`acceptsFirstMouse(for:)`. After it, click 1 opens the card (236 -> 242pt,
+`~/Desktop/perch-shots/sizing-firstclick-card.png`).
+
+## Why nobody caught it
+
+Because nothing could click. Synthetic `CGEventPost` clicks were being dropped, and
+the two reasons compounded:
+
+1. No Accessibility trust for the driving process (granted by the owner this session).
+2. **`kCGMouseEventClickState` was 0.** `CGEventCreateMouseEvent` leaves it 0 and
+   AppKit treats clickCount 0 as "not a click" — the event is delivered and then
+   ignored. Indistinguishable from a permissions failure, and it cost an hour: the
+   event arrives, nothing logs, nothing happens.
+
+Both are now documented in `tools/perch-check`'s `click()` helper so the next person
+does not pay for it again.
+
+## Regression coverage added
+
+- `perch-check` gains a `first-click` scenario: hover, ONE click on the first cube,
+  assert the island height changes and the surface holds itself open. It SKIPS with a
+  clear note (not a failure) when the driving process lacks Accessibility trust, so it
+  stays honest on a machine that has not granted it.
+- `FirstMouseTests` asserts the override is present without needing trust, and also
+  asserts plain `NSHostingView` still returns false — so if AppKit's default ever
+  changes, the note says to re-verify rather than blindly delete the fix.
+- 68/68 Swift tests, 180/180 checks.
+
+Flakiness worth knowing: check counts vary run to run (177-182) because several
+checks are conditional, and a leftover scenario instance from a manual run will fail
+`hover-out`/`collapse-settle` in every scenario — two islands fighting over one
+cursor. Kill stray instances before believing a failure.

@@ -476,6 +476,108 @@ def welcome_scenario(res, verbose=False):
             proc.kill()
 
 
+ax = ctypes.cdll.LoadLibrary(ctypes.util.find_library("ApplicationServices"))
+ax.AXIsProcessTrusted.restype = ctypes.c_bool
+cg.CGEventCreateMouseEvent.restype = ctypes.c_void_p
+cg.CGEventCreateMouseEvent.argtypes = [ctypes.c_void_p, ctypes.c_uint32, CGPoint,
+                                       ctypes.c_uint32]
+cg.CGEventPost.argtypes = [ctypes.c_uint32, ctypes.c_void_p]
+cg.CGEventSetIntegerValueField.argtypes = [ctypes.c_void_p, ctypes.c_uint32, ctypes.c_int64]
+
+
+def synthetic_clicks_available():
+    """Posting clicks into another app needs Accessibility trust for THIS process
+    (the terminal running the checker). Without it macOS drops the events silently —
+    no error, nothing logged — so a click check would read as a product failure when
+    it is a permissions gap. Report it as skipped instead."""
+    return ax.AXIsProcessTrusted()
+
+
+def click(x, y):
+    """One left click at a CoreGraphics (y-down) point.
+
+    kCGMouseEventClickState must be set to 1: CGEventCreateMouseEvent leaves it 0,
+    and AppKit treats clickCount 0 as "not a click" — the event arrives and is then
+    ignored, which is indistinguishable from having no permission. Cost this project
+    an hour of chasing the wrong cause."""
+    warp(x, y)
+    time.sleep(0.25)
+    for kind in (1, 2):                      # LeftMouseDown, LeftMouseUp
+        ev = cg.CGEventCreateMouseEvent(None, kind, CGPoint(x, y), 0)
+        cg.CGEventSetIntegerValueField(ev, 1, 1)
+        cg.CGEventPost(0, ev)
+        time.sleep(0.08)
+
+
+def first_click_scenario(res, verbose=False):
+    """ONE click on a cube must open that session's card.
+
+    The bug this guards: `acceptsFirstMouse` defaults to false, so a click on an
+    inactive window is spent activating it. Perch's panel is a nonactivating panel
+    that never becomes active, so the first click was spent on nothing — measured on
+    a fresh app, click 1 produced no tap and click 2 opened the card. The owner
+    reported it as "clicking the cube does nothing". Every click-driven surface in
+    the app was behind that same first click.
+    """
+    name = "first-click"
+    if not synthetic_clicks_available():
+        res.note(name, "skipped", "no Accessibility trust for this process; grant it "
+                 "to System Settings > Privacy & Security > Accessibility for the "
+                 "terminal running this checker to enable click checks")
+        return
+
+    kill_scenario_apps()
+    time.sleep(0.8)
+    if os.path.exists(PROBE):
+        os.unlink(PROBE)
+    open(PROBE, "w").close()
+
+    env = dict(os.environ, PERCH_SCENARIO="needs_input,working", PERCH_PROBE=PROBE,
+               PERCH_PREFS=PREFS)
+    proc = subprocess.Popen([BINARY], env=env,
+                            stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
+    try:
+        warp(*away_cursor_target())
+        time.sleep(2.0)
+        warp(*island_cursor_target())        # hover: the overview must be up first
+        time.sleep(1.5)
+
+        records = [r for r in read_probe(PROBE) if r["kind"] == "relayout"]
+        if not records:
+            res.check(name, "launched", False, "no probe records")
+            return
+        before = records[-1]
+        if not res.check(name, "overview-open", before["expanded"],
+                         "hover must open the overview before the click"):
+            return
+
+        isl = before["islandRect"]
+        top = isl["y"] + isl["h"]
+        # First tile's centre: below padV + the eye row + its gap, half a tile down.
+        tx = isl["x"] + isl["w"] - 18
+        ty = top - (10 + 14 + 8 + 12)
+        click(tx, cocoa_to_cg_y(ty))
+        time.sleep(1.5)
+
+        after = [r for r in read_probe(PROBE) if r["kind"] == "relayout"][-1]
+        opened = after["islandRect"]["h"] != before["islandRect"]["h"]
+        res.check(name, "one-click-opens-card", opened,
+                  "island %.0fpt -> %.0fpt after ONE click on the cube "
+                  "(equal means the click was swallowed)"
+                  % (before["islandRect"]["h"], after["islandRect"]["h"]))
+        res.check(name, "still-open", after["expanded"],
+                  "the card must hold itself open: expanded=%s" % after["expanded"])
+        if verbose:
+            for r in read_probe(PROBE):
+                print("    " + json.dumps(r, sort_keys=True))
+    finally:
+        proc.terminate()
+        try:
+            proc.wait(timeout=3)
+        except Exception:
+            proc.kill()
+
+
 def surface_scenario(res, name, spec, surface, verbose=False):
     """A surface the user CLICKS into: the session card and See all.
 
@@ -650,6 +752,7 @@ def main():
             run_scenario(name, spec, res, verbose=args.verbose, keep=args.keep)
         if not args.scenario:
             welcome_scenario(res, verbose=args.verbose)
+            first_click_scenario(res, verbose=args.verbose)
             surface_scenario(res, "seeall", "needs_input,working,idle", "seeall",
                              verbose=args.verbose)
             card_height_ignores_fleet(res)

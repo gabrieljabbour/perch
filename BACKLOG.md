@@ -201,7 +201,7 @@ So nobody re-does these, and so the baseline this backlog builds on is clear:
 Captured verbatim in intent from the owner, with implementation notes. Nothing here
 is started unless a section says so.
 
-## 1. Clicking a cube must open that session's card
+## 1. Clicking a cube must open that session's card — FIXED 2026-08-20 (see QA-REPORT SECTION 12)
 
 The row in the hover overview opens a card; the cube itself appears not to. The state
 machine and the tap gesture both look correct (`TileView.onTapGesture` ->
