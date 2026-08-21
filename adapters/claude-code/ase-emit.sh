@@ -192,6 +192,13 @@ TOOL_VERBS = {
     "WebSearch": ("Searching the web for", ("query",)),
 }
 
+# Keys whose value IS a path, and may therefore be shortened to its leaf. A COMMAND is
+# not one of them, however much it looks like one: `os.path.basename` on
+# "/usr/bin/python3 -c 'open(\"~/.agents/sessions/x.json\")'" splits at the last slash
+# ANYWHERE in the string, which put "Running .agen…" on the owner's rail describing a
+# python one-liner. Found in production, an hour after shipping the feature.
+PATH_KEYS = ("file_path", "notebook_path", "path")
+
 
 def tool_activity(tool, tool_input):
     """One line describing the tool call, or just the tool name if it has no target."""
@@ -200,17 +207,18 @@ def tool_activity(tool, tool_input):
         return ""
     verb, keys = TOOL_VERBS.get(tool, ("Running", ()))
     target = ""
+    used_key = ""
     if isinstance(tool_input, dict):
         for key in keys:
             value = tool_input.get(key)
             if isinstance(value, str) and value.strip():
-                target = oneline(value)
+                target, used_key = oneline(value), key
                 break
     if not target:
         return oneline("Running " + tool)
     # A path is only useful by its leaf: the rail has one line, and the folder is
-    # already shown on the card.
-    if target.startswith("/") or target.startswith("~/"):
+    # already shown on the card. Only for keys that actually hold a path.
+    if used_key in PATH_KEYS and (target.startswith("/") or target.startswith("~/")):
         target = os.path.basename(target.rstrip("/")) or target
     if len(target) > 58:
         target = target[:57].rstrip() + "\u2026"

@@ -1518,3 +1518,26 @@ Six tests, each from the failure it prevents: the request beats the last tool ca
 survives many intervening events, a new request replaces the old one, harness wrapper
 text never becomes the remembered request, an explicit permission prompt is not
 displaced, and a sign-off falls back to the request. 42 adapter tests, 127 Swift tests.
+
+## "Running .agen…" — the summary feature's own bug, caught in production
+
+An hour after shipping the tool-target summaries, this session's own rail record read:
+
+```
+summary: 'Running .agen…'
+```
+
+for a python one-liner. Cause: the path-shortening shortcut ("a path is only useful by
+its leaf") ran `os.path.basename` on the whole COMMAND, and basename splits at the last
+slash *anywhere* in the string — so a command that mentions a path in its middle got
+truncated to fragments of that path. It only triggers when the command STARTS with `/`
+or `~/`, which is why the tests written for the feature missed it entirely.
+
+Shortening is now scoped to keys that actually hold a path (`file_path`,
+`notebook_path`, `path`); a command keeps its shape. Three tests, including the exact
+production string, and the assertion is on the bug's signature — the summary starting
+mid-path — rather than on the path never appearing, since a command legitimately
+contains one.
+
+Found the honest way: by reading this session's own registry record after installing the
+change, rather than by trusting that the tests covered it. 45 adapter tests.

@@ -294,3 +294,49 @@ class WaitingLineTests(unittest.TestCase):
         self.emit("UserPromptSubmit", prompt="Make the rail overflow into a pip")
         stopped = self.emit("Stop", last_assistant_message="Done! Anything else?")
         self.assertEqual(stopped["summary"], "Make the rail overflow into a pip")
+
+
+class CommandsAreNotPathsTests(unittest.TestCase):
+    """A command that begins with a path is still a command.
+
+    Shipped and then caught in production an hour later: the rail read
+    "Running .agen…" for a python one-liner, because the path-shortening shortcut ran
+    `basename` on the whole command and split at the last slash ANYWHERE in it.
+    """
+
+    def setUp(self):
+        self.temp = tempfile.TemporaryDirectory()
+        self.env = dict(os.environ, ASE_HOME=self.temp.name, ASE_PYTHON="/usr/bin/python3")
+        self.session = "command-path-session"
+
+    def tearDown(self):
+        self.temp.cleanup()
+
+    def emit(self, event, **payload):
+        body = {"session_id": self.session, "cwd": "/tmp/perch-cmd"}
+        body.update(payload)
+        subprocess.run([SCRIPT, event], input=json.dumps(body), text=True,
+                       env=self.env, check=True, capture_output=True)
+        with open(os.path.join(self.temp.name, "sessions", self.session + ".json")) as h:
+            return json.load(h)
+
+    def test_a_command_starting_with_a_path_keeps_its_shape(self):
+        record = self.emit("PreToolUse", tool_name="Bash", tool_input={
+            "command": "/usr/bin/python3 -c \"open('~/.agents/sessions/x.json')\""})
+        # The bug's signature was the summary STARTING mid-path — "Running .agen…" —
+        # because basename() split at the last slash in the whole command. The path
+        # appearing later in the line is just the command's own text, which is correct.
+        self.assertTrue(record["summary"].startswith("Running /usr/bin/python3"),
+                        record["summary"])
+        self.assertFalse(record["summary"].startswith("Running ."), record["summary"])
+
+    def test_a_tilde_command_keeps_its_shape(self):
+        record = self.emit("PreToolUse", tool_name="Bash",
+                           tool_input={"command": "~/.agents/bin/perch-claude-hook status"})
+        self.assertTrue(record["summary"].startswith("Running ~/.agents/bin"),
+                        record["summary"])
+
+    def test_a_real_file_path_is_still_shortened_to_its_leaf(self):
+        record = self.emit("PreToolUse", tool_name="Edit", tool_input={
+            "file_path": "/Users/x/dev/perch/app/Sources/Perch/RailWindow.swift"})
+        self.assertEqual(record["summary"], "Editing RailWindow.swift")
