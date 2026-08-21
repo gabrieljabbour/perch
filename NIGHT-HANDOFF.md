@@ -84,6 +84,26 @@ Note for whoever reads this next: the morning watcher is a RUNNING process, so e
 `/tmp/perch-qa/morning/watch.py` does not change what it will do — it loaded its source
 at start. It was restarted at 04:36 with the current version (sha bb3ad36f781b).
 
+## Wake-up runs (04:44 onward)
+
+The 03:47 and 04:36 wake-ups fired. Their listed items (titles/summaries, focus
+highlight, checker overhaul) were already done and committed, so they were NOT redone;
+the screen was still locked, so the queued visual work stayed queued. Instead:
+
+- **The watcher had the same waiting-line defect** as the Claude hook — `activity or
+  task` preferred the last tool over the user's request. Fixed with the question first.
+- **Fuzzed the watcher: 4 of 32 hostile transcripts CRASHED it.** A line containing
+  `null` or a bare array parses as JSON then explodes at the first `.get()`, and a raise
+  there kills the process so every session goes stale. `jsonl()` now yields objects only.
+- **Fuzzed the in-app scanner**, where a crash takes the island down. All survive — but
+  the first version of that test was vacuous (invented paths, nothing parsed, four green
+  tests in 27ms). A positive control caught it and is now permanent.
+- Verified Quit's actual claim by hand: `bootout` kills the app and KeepAlive does NOT
+  resurrect it; `bootstrap` brings it back.
+- A non-finding worth not chasing: `~/.agents/logs/ase-watch.err.log` contains
+  "Operation not permitted" errors from **13:47 yesterday**, when something ran the repo
+  copy directly. The LaunchAgent correctly runs `~/.agents/bin/ase-watch` and is healthy.
+
 ## What is still owed, and it all needs an unlocked screen
 
 `/tmp/perch-qa/morning/watch.py` is running and fires on unlock. It will:
