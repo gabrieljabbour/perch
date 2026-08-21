@@ -1077,3 +1077,30 @@ marker reuses it, but a user who has never opened a session will get no marker u
 they do — by design, since the alternative is prompting from a hover. And the highlight
 follows the FRONT window only; a terminal visible on another display but not frontmost
 is not "where you are".
+
+## Summaries: what a session is doing, not which tool it called (2026-08-21, night)
+
+The second half of the titles request. Three defects, all visible on the owner's own
+rail earlier tonight:
+
+- **"Running Bash" on two live sessions at once**, describing neither. The tool's
+  target was in the hook payload the whole time; not reading it was the entire defect.
+  Now: `Running swift test --package-path app`, `Editing RailWindow.swift`,
+  `Searching for islandRect`, `Delegating Overhaul perch-check`. Verbs differ per tool
+  because "Running Read" is not English, paths reduce to their leaf (the folder is
+  already on the card), and long commands truncate rather than dump.
+- **Harness wrapper text as a summary.** `<local-command-caveat>Caveat: The messages
+  below were…` reached the summary line as well as the title. The emitter now strips
+  the same blocks the consumer strips for titles — and keeps a real sentence that
+  happened to arrive wrapped in one.
+- **A sign-off replacing the work.** "Done! Let me know if you need anything else."
+  told the rail nothing, so a short closing pleasantry now yields to the user's own
+  last request, which describes the session. A substantive final message is still
+  used.
+
+30 adapter tests (9 new), all green. One pre-existing test asserted `"Running Bash"`
+and was updated deliberately — that string was the bug.
+
+Not attempted: rewriting what Codex and Amplifier report. Their watcher reads
+transcripts rather than receiving hook payloads, so the same improvement there is a
+different piece of work with its own evidence to gather.
