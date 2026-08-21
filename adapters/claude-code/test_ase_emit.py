@@ -151,3 +151,76 @@ class SummaryQualityTests(unittest.TestCase):
                                                            "fighting over one cursor.")
         self.assertEqual(stopped["summary"],
                          "The flake was two islands fighting over one cursor.")
+
+
+class HookRobustnessTests(unittest.TestCase):
+    """The emitter runs as a HOOK, on every prompt and every tool call.
+
+    A non-zero exit or anything on stderr is visible to the user inside their own
+    session, so the contract is "fail open, silently, always" — which makes this the
+    one place in the project where hostile input is a UX problem and not just a crash.
+    """
+
+    def setUp(self):
+        self.temp = tempfile.TemporaryDirectory()
+        self.env = dict(os.environ, ASE_HOME=self.temp.name, ASE_PYTHON="/usr/bin/python3")
+
+    def tearDown(self):
+        self.temp.cleanup()
+
+    def payloads(self):
+        esc, bel = chr(27), chr(7)
+        return {
+            "empty": "",
+            "not json": "this is not json at all",
+            "null": "null",
+            "array": "[1,2,3]",
+            "nested garbage": json.dumps({"session_id": {"a": [1, {"b": None}]}, "cwd": 12}),
+            "huge prompt": json.dumps({"session_id": "fz", "cwd": "/tmp",
+                                       "prompt": "x" * 900_000}),
+            "ansi and control chars": json.dumps({
+                "session_id": "fz" + esc + "[31m", "cwd": "/tmp\n\r",
+                "prompt": esc + "]0;title" + bel + "hello"}),
+            "unicode flood": json.dumps({"session_id": "fz", "cwd": "/tmp",
+                                         "prompt": "\U0001F525" * 5000}),
+            "path traversal id": json.dumps({"session_id": "../../etc/passwd",
+                                             "cwd": "/tmp", "prompt": "hi"}),
+            "wrong types": json.dumps({"session_id": 5, "cwd": True, "prompt": ["a", "b"],
+                                       "tool_input": "not a dict", "tool_name": 9}),
+            "null tool command": json.dumps({"session_id": "fz", "cwd": "/tmp",
+                                             "tool_name": "Bash",
+                                             "tool_input": {"command": None}}),
+        }
+
+    def test_no_payload_can_make_the_hook_fail(self):
+        failures = []
+        for name, payload in self.payloads().items():
+            for event in ("UserPromptSubmit", "PreToolUse", "Stop", "Notification"):
+                r = subprocess.run([SCRIPT, event], input=payload, text=True,
+                                   env=self.env, capture_output=True, timeout=60)
+                if r.returncode != 0 or r.stderr.strip():
+                    failures.append((name, event, r.returncode, r.stderr.strip()[:120]))
+        self.assertEqual(failures, [], "a hook that fails is visible in the user's session")
+
+    def test_a_session_id_can_never_escape_the_registry_directory(self):
+        subprocess.run([SCRIPT, "UserPromptSubmit"], text=True, env=self.env,
+                       capture_output=True, timeout=30,
+                       input=json.dumps({"session_id": "../../etc/passwd",
+                                         "cwd": "/tmp", "prompt": "hi"}))
+        sessions = os.path.join(self.temp.name, "sessions")
+        written = os.listdir(sessions) if os.path.isdir(sessions) else []
+        for name in written:
+            self.assertNotIn("..", name)
+            self.assertNotIn("/", name)
+        # Sanitised, not dropped: the session is still recorded, just under a safe name.
+        self.assertIn("etcpasswd.json", written)
+
+    def test_control_characters_are_stripped_from_the_filename(self):
+        subprocess.run([SCRIPT, "UserPromptSubmit"], text=True, env=self.env,
+                       capture_output=True, timeout=30,
+                       input=json.dumps({"session_id": "fz" + chr(27) + "[31m",
+                                         "cwd": "/tmp", "prompt": "hi"}))
+        written = os.listdir(os.path.join(self.temp.name, "sessions"))
+        self.assertIn("fz31m.json", written)
+        for name in written:
+            self.assertTrue(all(ch.isprintable() for ch in name), name)

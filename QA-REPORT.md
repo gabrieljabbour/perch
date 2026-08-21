@@ -1469,3 +1469,25 @@ freshness-on-wake regression with the screen off. Left as a measured, named targ
 rather than an unverified optimisation.
 
 Nothing here changes behaviour while the screen is on. 127/127 Swift tests.
+
+## Fuzzing the hook (2026-08-21)
+
+The emitter is the one component that runs inside the user's own session, on every
+prompt and every tool call, so its failure mode is not a crash report — it is an error
+message in the middle of their conversation. The contract is "fail open, silently,
+always", and until now nothing tested it against input designed to break it.
+
+48 cases: empty input, non-JSON, `null`, a bare array, wrong types throughout, a
+900KB prompt, 5,000 emoji, ANSI escapes and a terminal title sequence inside the session
+id, `../../etc/passwd` as a session id, and a tool payload with a null command — each
+against four hook events.
+
+**All 48 survived: exit 0, empty stderr.** The traversal attempt was sanitised to
+`etcpasswd.json` rather than escaping the registry directory, and the ANSI escape in the
+session id was stripped to `fz31m.json`. That is the earlier QA round's hardening
+(M-ADP-4's tempfile transport, the filename sanitiser) doing its job — now with a test
+that will notice if it ever stops.
+
+Kept as three permanent adapter tests: no payload can make the hook fail, a session id
+can never escape the registry directory, and filenames stay printable. 36 adapter tests
+total.
