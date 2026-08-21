@@ -30,59 +30,51 @@ Branch `fix/adaptive-sizing`, tree should be clean. Done tonight, in order:
    (QA §14).
 7. Amplifier mark — a growing wave, then purple two-ink (agents; QA §13 tail).
 
-## Still to do, in this order
+## Status at 04:20 — the queue is done except what needs a screen
 
-### A. Titles and summaries — DONE (QA §15 + "Summaries" section)
+Everything in `BACKLOG.md`'s owner queue is built, tested and committed:
 
-Committed. Titles are scored across the first six prompts, scaffolding stripped, the
-`$HOME` case fixed; summaries now name what a tool is doing. Verified on the live rail.
+| item | state |
+|---|---|
+| 1. cube click opens the card | done — it was `acceptsFirstMouse` (QA §12) |
+| 2. eyes on/off | done (QA §13) |
+| 3. placement + Dock rule + notch fusion | done (QA §14 + notch section) |
+| 4. titles and summaries | done (QA §15 + two summary sections) |
+| 5. Amplifier mark | done, twice — wave, then purple (agents) |
+| 6. frosted glass | done (QA §13) |
+| 7. hide-until-hovered | done (QA §13) |
+| 8. verification system | done by agent — 120s → 27s, 214 drifting → 176 fixed (QA §17) |
+| 9. focused-terminal highlight | done incl. tmux panes (QA §16 + tmux section) |
 
-**One step outstanding:** the emitter change needs `tools/perch-dev install` to refresh
-the installed hook at `~/.agents/bin/perch-claude-hook` — it could not be run while an
-agent owned the app. Run it, then confirm a new event carries a real command
-(`Running <cmd>`) rather than `Running Bash`.
+Extras that came out of it: Quit (the app could only be stopped with launchctl), the
+`derive_handle` tty bug (6 of 9 sessions had no tty or pid), and the focus marker's
+edge-awareness.
 
-### B. Focused-terminal highlight — DONE (QA §16)
+## What is still owed, and it all needs an unlocked screen
 
-Committed. Tier A+ only, as recommended: NSWorkspace activation plus one Apple Event
-for Apple Terminal / iTerm2, no polling, no Accessibility, never prompts, refuses to
-guess. The `derive_handle()` prerequisite bug is fixed too. Verified live against a
-sandboxed registry.
+`/tmp/perch-qa/morning/watch.py` is running and fires on unlock. It will:
 
-### C. Make the verification system useful — DELEGATED, IN FLIGHT
+1. run `tools/perch-check` with the click checks actually able to click (they SKIP
+   behind a lock screen — 8 skips in the last run, all environmental);
+2. run `tools/perch-bezel`, which refuses to run behind a lock screen at all;
+3. photograph the focus marker on the TOP and RIGHT edges, against a synthetic
+   registry pointed at the tty Terminal reports for its own front tab.
 
-An agent is working on `tools/perch-check` / `tools/perch-bezel` right now: it owns the
-app. Do not launch Perch, run perch-check, or run `tools/perch-dev` until it reports.
-If it never reported, check `git log` for its commit and `git status` for a dirty tree,
-then finish the job from its brief: deterministic check count, no flakes, shorter
-runtime, dead checks removed, failures that name the surface, and real click coverage
-gated on `AXIsProcessTrusted()`.
+Results land in `/tmp/perch-qa/morning/` (`watch.log`, `perch-check.log`,
+`perch-bezel.log`) and `~/Desktop/perch-shots/sizing-marker-*.png`. **Read watch.log
+first thing** — if it reports failures, they are real, because everything analytic is
+green.
 
-### D. Known bug, found by review after committing — FIX THIS FIRST
+Also owed, in value order:
 
-The focused-terminal marker in `TileView` is `.overlay(alignment: .leading)` with
-`offset(x: -5)`, i.e. always to the LEFT of the cube. That is correct on the right
-edge and wrong everywhere else: on the left edge it points into the bezel, and on the
-top/bottom edges the cubes are in a ROW, so a left-hand bar sits between two cubes and
-reads as belonging to the wrong one. It needs the same treatment as
-`RailView.leanOffset(edge)` — the marker belongs on the cube's INBOARD side, which is
-a function of the placement. `TileView` does not currently know the edge, so pass it
-in. Then photograph it on the top edge, which is where it is most obviously wrong.
-
-### E. If time remains, in value order
-
-1. Run `tools/perch-dev install` (step A above) and confirm the live rail shows real
-   commands in summaries.
-2. Codex and Amplifier summaries: the watcher reads transcripts rather than hook
-   payloads, so the "say what it is doing" improvement has not reached them. Different
-   evidence, same idea.
-3. tmux and WezTerm focus matching — both are plain fork-based queries
-   (`wezterm cli list-clients`, `tmux list-clients`), no TCC, and tmux handles already
-   carry a pane id.
-4. BUG-VIS-1 (island reads detached ~140-180ms mid-expansion) still wants the
+1. **Photograph the marker on a horizontal edge** (the watcher does this, but look at
+   it yourself — 3pt of bar next to a 24pt cube is a judgement call, not arithmetic).
+2. WezTerm and kitty focus matching — neither is installed here, so neither could be
+   verified; both are plain fork queries when wanted. Ghostty cannot be done at all.
+3. BUG-VIS-1 (island reads detached ~140-180ms mid-expansion) still wants the
    sub-frame CGDisplayStream probe before anyone edits the animation path.
-5. A Quit surface — the app can still only be stopped with launchctl/pkill
-   (PROJECT.md §11 near-term item 4).
+4. The click checks have never landed a real click — they were written and exercised
+   with the gate forced open, but the lock screen means no run has proven them.
 
 ## Rules for the night
 
