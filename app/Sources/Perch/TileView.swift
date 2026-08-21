@@ -11,6 +11,10 @@ struct TileView: View {
     let pinned: Bool
     /// This session's terminal is the one the user is looking at right now.
     var focusedTerminal: Bool = false
+    /// Which edge the rail is welded to, so the marker can sit on the cube's INBOARD
+    /// side. Pinned to the left on every edge, it pointed into the bezel on the left
+    /// edge and, on a horizontal strip, sat between two cubes claiming the wrong one.
+    var edge: IslandEdge = .right
     let onTap: () -> Void
     let consumeEmphasis: () -> Void
 
@@ -54,13 +58,15 @@ struct TileView: View {
         // must not be confused with — hover strokes the cube's outline, and a pinned
         // session gets a violet frame AROUND it. It is also drawn inside the strip's own
         // padding, so it cannot clip against the silhouette.
-        .overlay(alignment: .leading) {
+        .overlay(alignment: Self.markerAlignment(edge)) {
             if focusedTerminal, slot.file != nil {
                 RoundedRectangle(cornerRadius: 1.5)
                     .fill(Color.white.opacity(0.9))
-                    .frame(width: 3)
-                    .padding(.vertical, 3)
-                    .offset(x: -5)
+                    .frame(width: edge.isVertical ? 3 : nil,
+                           height: edge.isVertical ? nil : 3)
+                    .padding(edge.isVertical ? .vertical : .horizontal, 3)
+                    .offset(x: Self.markerOffset(edge).width,
+                            y: Self.markerOffset(edge).height)
                     .allowsHitTesting(false)
                     .transition(.opacity)
             }
@@ -150,6 +156,26 @@ struct TileView: View {
                 .foregroundStyle(.white)
         } else if let emoji = icon.emoji, !emoji.isEmpty {
             Text(emoji).font(.system(size: size))
+        }
+    }
+
+    /// The marker hugs the cube on the side facing INTO the screen, so it reads as
+    /// belonging to that cube and to no other.
+    static func markerAlignment(_ edge: IslandEdge) -> Alignment {
+        switch edge {
+        case .right: return .leading
+        case .left: return .trailing
+        case .top: return .bottom
+        case .bottom: return .top
+        }
+    }
+
+    static func markerOffset(_ edge: IslandEdge) -> CGSize {
+        switch edge {
+        case .right: return CGSize(width: -5, height: 0)
+        case .left: return CGSize(width: 5, height: 0)
+        case .top: return CGSize(width: 0, height: 5)
+        case .bottom: return CGSize(width: 0, height: -5)
         }
     }
 

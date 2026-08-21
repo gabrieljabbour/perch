@@ -470,6 +470,7 @@ struct RailView: View {
                         now: store.now,
                         pinned: record.pinned,
                         focusedTerminal: store.focusedSlotID == slot.id,
+                        edge: edge,
                         onTap: {
                             interaction.select(slot.id)
                             syncExpansion()

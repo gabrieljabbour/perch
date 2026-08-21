@@ -1271,3 +1271,22 @@ honest gap than by a second guess.
 - The mid-animation weld, which is `perch-bezel`'s job and always was.
 
 111 Swift tests still green after the probe change.
+
+## Focus marker: on the cube's inboard side, whichever edge that is (2026-08-21)
+
+Found by reviewing my own commit from an hour earlier, not by a test. The marker was
+`.overlay(alignment: .leading)` with `offset(x: -5)` — correct on the right edge, wrong
+on the other three. On the left edge it pointed into the bezel; on a horizontal strip,
+where cubes run in a ROW, a left-hand bar sits between two cubes and reads as
+belonging to the wrong one — precisely the "which cube does this mean" ambiguity the
+marker exists to remove.
+
+It now takes the edge and hugs the inboard side: leading on the right edge, trailing on
+the left, bottom on the top edge, top on the bottom edge — and it becomes a horizontal
+bar on horizontal edges rather than a vertical one. Same reasoning as
+`RailView.leanOffset(edge)`.
+
+Verified: 111/111 Swift tests, 176/176 checks (28s, 0 failed, 8 skipped for the lock
+screen). **Not yet photographed on a horizontal edge** — the console locked before I
+could, and a marker is exactly the kind of 3pt detail that needs an eye. Queued in
+`/tmp/perch-qa/morning/` to run on unlock.
