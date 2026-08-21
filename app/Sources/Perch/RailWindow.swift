@@ -1261,15 +1261,7 @@ final class RailWindow {
         return records[i].id
     }
 
-    /// How long the cursor must sit in the edge zone before a hidden island expands
-    /// to the overview. Reveal itself is immediate; only expansion waits.
-    ///
-    /// 0.35s is the number: shorter and a cursor crossing the edge on its way to a
-    /// scrollbar or a window control throws the roster open; longer and it stops
-    /// feeling like a response to what you did. It is deliberately longer than the
-    /// 0.25s collapse grace, so a wobbling cursor cannot get the island into a
-    /// reveal/expand/collapse loop.
-    static let revealDwell: TimeInterval = 0.35
+    static var revealDwell: TimeInterval { RevealPolicy.dwell }
 
     /// Applies "hide until hovered" and reports whether the island may expand.
     ///
@@ -1277,33 +1269,21 @@ final class RailWindow {
     /// debt, and hiding a debt is the one thing this app must never do. Pinned
     /// surfaces override it too — the user is reading something.
     private func updateHiddenState(inside: Bool, store: SessionStore) -> Bool {
-        guard Prefs.shared.hideUntilHover else {
-            revealedAt = nil
-            if panel.alphaValue != 1 { panel.alphaValue = 1 }
-            return true
-        }
-        let mustShow = !store.attentionQueue.isEmpty || store.islandPinned
-            || interaction.state.isPinned
-        let visible = inside || mustShow
-        if visible {
-            if revealedAt == nil { revealedAt = Date() }
-            if panel.alphaValue != 1 {
-                NSAnimationContext.runAnimationGroup { ctx in
-                    ctx.duration = RailWindow.motionEnabled ? 0.12 : 0
-                    panel.animator().alphaValue = 1
-                }
-            }
-            // A session that needs the user may expand at once; a bare hover waits.
-            return mustShow || Date().timeIntervalSince(revealedAt ?? Date()) >= Self.revealDwell
-        }
-        revealedAt = nil
-        if panel.alphaValue != 0 {
+        let decision = RevealPolicy.decide(
+            hideUntilHover: Prefs.shared.hideUntilHover,
+            inside: inside,
+            attentionWaiting: !store.attentionQueue.isEmpty,
+            pinned: store.islandPinned || interaction.state.isPinned,
+            revealedAt: revealedAt,
+            now: Date())
+        revealedAt = decision.revealedAt
+        if panel.alphaValue != decision.alpha {
             NSAnimationContext.runAnimationGroup { ctx in
-                ctx.duration = RailWindow.motionEnabled ? 0.16 : 0
-                panel.animator().alphaValue = 0
+                ctx.duration = RailWindow.motionEnabled ? decision.fadeDuration : 0
+                panel.animator().alphaValue = decision.alpha
             }
         }
-        return false
+        return decision.mayExpand
     }
 
     /// Poll-driven hover: inside -> expand immediately; outside -> collapse

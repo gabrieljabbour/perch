@@ -1376,3 +1376,27 @@ absent is not evidence.
 Not built: WezTerm and kitty (neither installed here, so neither could be verified —
 both are plain fork-based queries when wanted), and Ghostty, which exposes no tty or
 pid per surface at all.
+
+## Hide-until-hovered, now testable (2026-08-21)
+
+Shipped earlier tonight with no tests, for a structural reason: the logic sat inside the
+15Hz polling method, next to `NSAnimationContext` calls, reading the wall clock. That is
+untestable by construction, and it is the one setting whose whole behaviour is timing.
+
+`RevealPolicy.decide` is now a pure function taking `now`, and `RailWindow` only applies
+what it returns. Nine tests pin the behaviour the owner will actually feel:
+
+- with the setting OFF nothing changes, for anyone who never asked for it;
+- entering reveals immediately but does NOT expand — brushing the edge on the way to a
+  scrollbar must not throw the roster open;
+- it expands at the dwell and the clock does not restart on every poll;
+- leaving hides and forgets the clock, or a later re-entry would expand instantly;
+- the dwell is asserted to stay longer than the 0.25s collapse grace, because a shorter
+  one lets a cursor wobbling on the boundary drive reveal → expand → collapse in a loop;
+- attention and pinned surfaces override the setting entirely, and may expand with no
+  dwell at all — waiting a third of a second to show a debt would be the setting quietly
+  costing the user information;
+- and the decision is stable across 15 consecutive polls, or the panel would animate on
+  every tick.
+
+126/126 Swift tests.
