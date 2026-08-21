@@ -63,6 +63,10 @@ The measure of success is that it stays visible and useful without becoming nois
   from the same menu). Perch has no Dock icon and no menu bar item, so
   right-clicking the rail is the app's entire front door.
 
+This replaced the earlier grouped overview. The grouped browser prototype remains
+in the repository for comparison, but the owner approved the aligned model because
+it makes cube identity obvious while preserving visible working status.
+
 ### Settings (2026-08-20)
 
 Three preferences, each written through immediately with no Apply button — every
@@ -84,10 +88,6 @@ one of them changes something the user can see the instant they toggle it:
 
 Defaults are exactly the pre-v5 behaviour, and a pre-v5 prefs file migrates to
 them, so nobody who never opens Settings sees any change.
-
-This replaced the earlier grouped overview. The grouped browser prototype remains
-in the repository for comparison, but the owner approved the aligned model because
-it makes cube identity obvious while preserving visible working status.
 
 ### Detail and history
 
