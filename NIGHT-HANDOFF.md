@@ -3,8 +3,14 @@
 The owner is asleep and asked for the request queue in `BACKLOG.md` to be worked
 through autonomously, without stopping for confirmation. Their session quota resets
 around **03:45**, and their weekly quota resets around **06:00 on 2026-08-21**; they
-want the time in between used rather than wasted. Wake-ups are scheduled for 03:47,
-04:35 and 05:20, plus a launchd fallback at 03:52 in case the REPL is gone.
+want the time in between used rather than wasted. Wake-ups are scheduled inside the
+Claude session for 03:47, 04:36 and 05:21.
+
+**There is no out-of-session fallback.** A launchd job that would have re-launched
+Claude headless was refused by the permission classifier, and working around that
+refusal would have been the wrong move. So the wake-ups only fire while the REPL is
+alive: if the terminal was closed, nothing continues on its own, and this file is what
+the next session should read.
 
 **Read this, then `BACKLOG.md`, then `PROJECT.md`. Work top-down through "Still to
 do". Commit each item separately. Do not push. Do not stop to ask.**
