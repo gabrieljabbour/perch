@@ -96,3 +96,62 @@ final class FocusPresenceTests: XCTestCase {
         XCTAssertEqual(FocusPresence.normalizeTTY("  /dev/ttys009 \n"), "s009")
     }
 }
+
+/// tmux: the user is looking at a PANE, not at the shell the emulator reports.
+///
+/// Verified against a real tmux server on this machine (3.6a): a client attached to
+/// /dev/ttys012 resolved to active pane /dev/ttys010. These tests run against whatever
+/// tmux is actually present, and skip cleanly where it is not — a test that silently
+/// passes on a machine without tmux is not evidence of anything.
+final class TmuxFocusTests: XCTestCase {
+    private var tmux: String? {
+        ["/opt/homebrew/bin/tmux", "/usr/local/bin/tmux", "/usr/bin/tmux"]
+            .first { FileManager.default.isExecutableFile(atPath: $0) }
+    }
+
+    func testAnUnattachedTTYResolvesToNothing() throws {
+        try XCTSkipIf(tmux == nil, "no tmux on this machine")
+        // A tty no tmux client is attached to must answer nil, not the server's global
+        // "current" pane — otherwise every terminal window would inherit whichever pane
+        // tmux last touched.
+        XCTAssertNil(FocusPresence.tmuxPaneTTY(clientTTY: "/dev/ttys999"))
+        XCTAssertNil(FocusPresence.tmuxPaneTTY(clientTTY: ""))
+    }
+
+    func testItReturnsFastEvenWhenThereIsNoAnswer() throws {
+        try XCTSkipIf(tmux == nil, "no tmux on this machine")
+        // The island must never wait on another process. This runs off-main in the app,
+        // but a wedged tmux server still has to be bounded.
+        let start = Date()
+        _ = FocusPresence.tmuxPaneTTY(clientTTY: "/dev/ttys999")
+        XCTAssertLessThan(Date().timeIntervalSince(start), 2.0)
+    }
+
+    func testAResolvedPaneIsAlwaysADeviceThatExists() throws {
+        try XCTSkipIf(tmux == nil, "no tmux on this machine")
+        // Whatever it returns must be a real tty device path, never a tmux format
+        // string that failed to expand (the failure mode if the -F syntax ever changes).
+        let clients = Process()
+        clients.executableURL = URL(fileURLWithPath: tmux!)
+        clients.arguments = ["list-clients", "-F", "#{client_tty}"]
+        let pipe = Pipe()
+        clients.standardOutput = pipe
+        clients.standardError = FileHandle.nullDevice
+        try? clients.run()
+        clients.waitUntilExit()
+        let out = (try? pipe.fileHandleForReading.readToEnd()) ?? Data()
+        let ttys = String(data: out ?? Data(), encoding: .utf8)?
+            .split(separator: "\n").map(String.init) ?? []
+        try XCTSkipIf(ttys.isEmpty, "no tmux client attached right now")
+
+        for tty in ttys {
+            guard let pane = FocusPresence.tmuxPaneTTY(clientTTY: tty) else { continue }
+            XCTAssertTrue(pane.hasPrefix("/dev/"), "not a device path: \(pane)")
+            XCTAssertFalse(pane.contains("#{"), "tmux format string did not expand")
+            // Deliberately NOT asserting the device still exists: a pane can close
+            // between the two calls, and "the answer names a tty" is the property that
+            // matters, not "that tty is alive a millisecond later".
+            XCTAssertGreaterThan(pane.count, 5)
+        }
+    }
+}

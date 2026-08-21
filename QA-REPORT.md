@@ -1345,3 +1345,34 @@ still fits a 13" Air now that it has another row), 33/33 adapter tests.
 **`perch-check` could not run** — the display went to sleep entirely, and the suite
 needs a display to enumerate. Queued in `/tmp/perch-qa/morning/` along with the focus
 marker photographs.
+
+## tmux panes: the pane you are looking at, not the shell around it (2026-08-21)
+
+A session inside tmux runs in a PANE, and the emulator reports the tty of the client —
+so without another step the marker lands on whichever session owns the outer shell, or
+on nothing. tmux 3.6a is installed here, so this one could be both built and verified
+without a screen: `tmux display-message -c <client-tty> -p '#{pane_tty}'` is scoped to
+the client, one fork, no permission of any kind.
+
+**A test written for this exact hazard caught a serious bug before it shipped.**
+`display-message -c` does NOT fail on a tty that no client is attached to — it silently
+answers with the server's own current pane. Measured:
+
+```
+tmux display-message -c /dev/ttys999 -p '#{pane_tty}'   ->  /dev/ttys010   (exit 0)
+tmux display-message -c /dev/ttys012 -p '#{pane_tty}'   ->  /dev/ttys010   (exit 0)
+```
+
+`/dev/ttys999` has no client. Trusting that answer would have marked a cube inside a
+tmux pane whenever ANY terminal was frontmost — a confident, wrong marker, which is
+worse than none and is precisely what "never invent a state" forbids. `FocusPresence`
+now confirms the tty appears in `list-clients` before it will believe a pane, rejects
+an unexpanded format string, and bounds each fork at 1s.
+
+Verified: 117/117 Swift tests, including three that run against the real tmux server
+and skip cleanly on a machine without one — a tmux test that passes where tmux is
+absent is not evidence.
+
+Not built: WezTerm and kitty (neither installed here, so neither could be verified —
+both are plain fork-based queries when wanted), and Ghostty, which exposes no tty or
+pid per surface at all.

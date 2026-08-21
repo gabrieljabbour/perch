@@ -112,7 +112,12 @@ final class FocusPresence: ObservableObject {
             await MainActor.run { [weak self] in
                 guard let self else { return }
                 if let tty = answer, !tty.isEmpty {
-                    self.focusedTTY = FocusPresence.normalizeTTY(tty)
+                    // A tmux client attached to that tty means the user is looking at a
+                    // PANE, not at the shell the emulator reports. Resolve one level
+                    // deeper or the marker lands on whichever session happens to own
+                    // the outer shell.
+                    let resolved = FocusPresence.tmuxPaneTTY(clientTTY: tty) ?? tty
+                    self.focusedTTY = FocusPresence.normalizeTTY(resolved)
                     self.lastOutcome = .resolved
                 } else {
                     self.clear(.unknown)
@@ -154,6 +159,67 @@ final class FocusPresence: ObservableObject {
         let result = script.executeAndReturnError(&error)
         if error != nil { return nil }
         return result.stringValue
+    }
+
+    /// The active pane's tty inside a tmux client attached to `clientTTY`, or nil.
+    ///
+    /// `tmux display-message -c <client-tty> -p '#{pane_tty}'` answers exactly this: it
+    /// is scoped to the client, so it reports the pane THAT window is showing rather
+    /// than tmux's global idea of "current". Measured on this machine: client
+    /// /dev/ttys012 -> pane /dev/ttys010.
+    ///
+    /// Cheap and permissionless — one fork, no TCC, no scripting dictionary — and it
+    /// only happens when the emulator already answered, so a machine without tmux pays
+    /// a single failed `which`-equivalent per app switch.
+    nonisolated static func tmuxPaneTTY(clientTTY: String) -> String? {
+        guard let binary = tmuxBinary, !clientTTY.isEmpty else { return nil }
+        // VERIFY THE CLIENT FIRST. `display-message -c` does NOT fail on a tty no
+        // client is attached to — it silently answers with the server's own current
+        // pane. Measured: `-c /dev/ttys999` returned /dev/ttys010, a pane in an
+        // unrelated session. Trusting that would have marked a cube in a tmux pane
+        // whenever ANY terminal was frontmost, which is worse than no marker and
+        // exactly the "never invent a state" rule. Caught by a test written to check
+        // this specific hazard.
+        let wanted = normalizeTTY(clientTTY)
+        guard let clients = run(binary, ["list-clients", "-F", "#{client_tty}"]) else {
+            return nil
+        }
+        let attached = clients.split(separator: "\n")
+            .map { normalizeTTY(String($0)) }
+            .filter { !$0.isEmpty }
+        guard attached.contains(wanted) else { return nil }
+
+        guard let pane = run(binary, ["display-message", "-c", clientTTY,
+                                      "-p", "#{pane_tty}"]) else { return nil }
+        let trimmed = pane.trimmingCharacters(in: .whitespacesAndNewlines)
+        // A format string that failed to expand is not a tty.
+        guard trimmed.hasPrefix("/dev/"), !trimmed.contains("#{") else { return nil }
+        return trimmed
+    }
+
+    nonisolated private static var tmuxBinary: String? {
+        ["/opt/homebrew/bin/tmux", "/usr/local/bin/tmux", "/usr/bin/tmux"]
+            .first { FileManager.default.isExecutableFile(atPath: $0) }
+    }
+
+    /// One bounded fork. Returns nil on any non-zero exit, timeout, or launch failure —
+    /// a wedged tmux server must not wedge the island, and this runs off-main anyway.
+    nonisolated private static func run(_ binary: String,
+                                       _ arguments: [String]) -> String? {
+        let task = Process()
+        task.executableURL = URL(fileURLWithPath: binary)
+        task.arguments = arguments
+        let out = Pipe()
+        task.standardOutput = out
+        task.standardError = FileHandle.nullDevice
+        do { try task.run() } catch { return nil }
+        let deadline = Date().addingTimeInterval(1.0)
+        while task.isRunning, Date() < deadline { usleep(20_000) }
+        if task.isRunning { task.terminate(); return nil }
+        guard task.terminationStatus == 0,
+              let data = try? out.fileHandleForReading.readToEnd(),
+              let text = String(data: data ?? Data(), encoding: .utf8) else { return nil }
+        return text
     }
 
     /// `ps` and the emitters disagree about the form of a tty; compare one shape only.
