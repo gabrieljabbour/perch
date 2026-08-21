@@ -1541,3 +1541,25 @@ contains one.
 
 Found the honest way: by reading this session's own registry record after installing the
 change, rather than by trusting that the tests covered it. 45 adapter tests.
+
+## The focus marker, made checkable (2026-08-21)
+
+A 3pt bar is easy to look at and hard to assert on, so the probe now publishes
+`focusedSlotID`, `focusedTTY` and `focusOutcome` — the interesting part of this feature
+is a string, not a pixel, and `focusOutcome` is what distinguishes "nothing is focused"
+from "cannot tell", which is the honest-absence rule the whole feature turns on.
+
+First run against the LIVE registry, with the console locked:
+
+```
+Terminal's front tab: /dev/ttys009
+focusOutcome        : notATerminal
+focusedSlotID       : None
+```
+
+Correct, and worth recording as evidence rather than as a failure: behind a lock screen
+the frontmost application is `loginwindow`, not Terminal, so the marker clears itself.
+That is the free "clear the highlight" signal the research pass identified, observed
+working in the wild. The resolve path was verified separately against a synthetic
+registry (QA §16); confirming it against the live one needs an unlocked screen with a
+terminal in front, which is queued in the morning watcher.

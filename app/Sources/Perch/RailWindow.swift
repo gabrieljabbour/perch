@@ -1235,6 +1235,14 @@ final class RailWindow {
                                  // a clip that cannot happen.
                                  stretch: currentSurface.isExplicit ? 1.0 : 1.08),
             "hoveredSlotID": store.hoveredSlotID ?? NSNull(),
+            // The "you are here" marker, so it can be CHECKED and not only
+            // photographed: a 3pt bar is easy to look at and hard to assert on, and
+            // the interesting part (did it resolve, and to the right session) is a
+            // string. `focusOutcome` distinguishes "nothing is focused" from "cannot
+            // tell", which is the honest-absence rule this feature turns on.
+            "focusedSlotID": store.focusedSlotID ?? NSNull(),
+            "focusOutcome": String(describing: focus.lastOutcome),
+            "focusedTTY": focus.focusedTTY ?? NSNull(),
             "pinned": store.islandPinned,
             "tileColumn": ["x": islandRect.maxX - RailWindow.railStripW,
                            "y": islandRect.minY, "w": RailWindow.railStripW,
