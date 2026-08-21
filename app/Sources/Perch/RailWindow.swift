@@ -339,8 +339,15 @@ struct RailView: View {
     /// the island is welded to.
     static func slackEdge(_ edge: IslandEdge) -> Edge.Set {
         switch edge {
-        case .right, .left, .top: return .top
-        case .bottom: return .bottom
+        // A vertical edge welds along X, so this vertical padding is pure rounding
+        // headroom and cancels against the panel's own slackTop.
+        case .right, .left: return .top
+        // A horizontal edge welds along Y — the SAME axis this padding acts on. Four
+        // points of it pushed the island four points down from the physical top of the
+        // display, which is the thin line the owner saw above the notch pill: the
+        // silhouette was no longer touching the bezel. There is nothing to reserve on
+        // the welded side.
+        case .top, .bottom: return []
         }
     }
 
@@ -986,6 +993,16 @@ final class RailWindow {
             .sink { [weak self] _ in self?.probe("hover-target") }
             .store(in: &cancellables)
 
+        // The focused-session marker changes NOTHING about geometry, so it produced no
+        // relayout and therefore no probe record — which made it unobservable from
+        // outside the app: a checker (or a diagnosis) could only see whatever the last
+        // relayout happened to capture. Same reasoning as hover-target above.
+        store.$focusedSlotID
+            .removeDuplicates()
+            .receive(on: RunLoop.main)
+            .sink { [weak self] _ in self?.probe("focus-target") }
+            .store(in: &cancellables)
+
         // NOTHING TO POLL WITH THE SCREEN OFF.
         //
         // Measured on this machine before this existed: 6.4% of one core with the
@@ -1281,6 +1298,10 @@ final class RailWindow {
         guard let store, store.islandExpanded else { return nil }
         let r = islandRect
         guard r.contains(mouse) else { return nil }
+        let edge = geometry.edge
+        if edge.isHorizontal {
+            return slotUnderCursorHorizontal(mouse, island: r)
+        }
         let contentTop = r.maxY - (RailWindow.padV + RailWindow.eyeH + RailWindow.eyeGap)
         // Above the content (i.e. over the eye row) is not a session. Guarding only
         // `i >= 0` does NOT catch this: Swift truncates toward zero, so a cursor
@@ -1288,11 +1309,17 @@ final class RailWindow {
         // first session. The face is not a tile.
         let dy = contentTop - mouse.y
         guard dy >= 0 else { return nil }
-        if mouse.x >= r.maxX - RailWindow.railStripW {
+        let stripSide = edge == .right
+            ? mouse.x >= r.maxX - RailWindow.railStripW
+            : mouse.x <= r.minX + RailWindow.railStripW
+        if stripSide {
             // The pinned tile column: 24pt tiles on a 30pt pitch.
             let records = railRecords
+            let shown = min(records.count, geometry.layout?.visibleCubeCount ?? records.count)
             let i = Int(dy / (RailWindow.tileH + RailWindow.tileGap))
-            guard i < records.count else { return nil }
+            // The "+N" pip sits after the last cube and is not a session, so it must
+            // not resolve to the first hidden one.
+            guard i < shown else { return nil }
             return records[i].id
         }
         // The expanded roster uses the exact same order and 30pt pitch as the
@@ -1306,6 +1333,12 @@ final class RailWindow {
     }
 
     static var revealDwell: TimeInterval { RevealPolicy.dwell }
+
+    /// How stale the focused-terminal answer may be WHILE the cursor is on the island.
+    /// Fast enough that switching tabs and glancing at the rail shows the new session;
+    /// slow enough that one Apple Event per 700ms is the whole cost, and only while
+    /// somebody is actually looking. Entering re-asks immediately (maxAge 0).
+    static let hoverFocusFreshness: TimeInterval = 0.7
 
     /// Applies "hide until hovered" and reports whether the island may expand.
     ///
@@ -1328,6 +1361,60 @@ final class RailWindow {
             }
         }
         return decision.mayExpand
+    }
+
+    /// Which cube or row the cursor is over, on a HORIZONTAL edge.
+    ///
+    /// The vertical version derives the cube from `dy` and tests for the strip with
+    /// `mouse.x >= maxX - stripW`, because on a vertical rail the cubes are a column at
+    /// the bezel. On the top or bottom edge they are a ROW, so that math answered with
+    /// whatever session index the vertical distance happened to produce — the owner saw
+    /// it as "wherever my mouse is, it highlights whatever is an inch below it".
+    ///
+    /// Same constants as the strip actually lays out with (`railEndPad`, `faceWidth`,
+    /// `eyeGap`, the 30pt pitch), so the hit region and the drawing cannot drift.
+    private func slotUnderCursorHorizontal(_ mouse: NSPoint, island r: NSRect) -> String? {
+        let layout = geometry.layout
+        let notchInset = layout?.notchInset ?? 0
+        let records = railRecords
+        let shown = min(records.count, layout?.visibleCubeCount ?? records.count)
+        let stripDepth = notchInset + IslandMetrics.railThickness
+        let inStrip = geometry.edge == .top
+            ? mouse.y >= r.maxY - stripDepth
+            : mouse.y <= r.minY + stripDepth
+
+        if inStrip {
+            let endPad = IslandMetrics.railEndPad(horizontal: true)
+            let face = Prefs.shared.showEyes
+                ? IslandMetrics.faceWidth + IslandMetrics.eyeGap : 0
+            // The strip is CENTRED in the island, not leading-aligned: its frame takes
+            // its natural width and the enclosing VStack centres it. That is also why
+            // the cubes do not jump when the pill widens on hover — pill and strip are
+            // both centred on the notch, so the offsets cancel — but it means the hit
+            // test has to start from the same centred origin the drawing uses.
+            let drawn = shown + ((layout?.hasCubeOverflow ?? false) ? 1 : 0)
+            let natural = IslandMetrics.railExtent(cubeCount: drawn,
+                                                   showEyes: Prefs.shared.showEyes,
+                                                   horizontal: true)
+            let stripLeft = r.minX + max(r.width - natural, 0) / 2
+            let dx = mouse.x - (stripLeft + endPad + face)
+            guard dx >= 0 else { return nil }       // over the face, which is not a tile
+            let i = Int(dx / (RailWindow.tileH + RailWindow.tileGap))
+            guard i < shown else { return nil }     // the "+N" pip is not a session
+            return records[i].id
+        }
+
+        // The surface hangs off the strip, and its rows are an ordinary vertical list —
+        // the cube-to-row PITCH promise is a vertical-edge property (PROJECT.md
+        // invariant 10), but the order and this cross-highlight still hold.
+        let rowsTop = geometry.edge == .top
+            ? r.maxY - stripDepth - RailWindow.padV
+            : r.minY + stripDepth + RailWindow.padV + CGFloat(records.count) * RailWindow.expandedRowH
+        let dy = rowsTop - mouse.y
+        guard dy >= 0 else { return nil }
+        let i = Int((dy + RailScrollState.shared.overviewOffset) / RailWindow.expandedRowH)
+        guard i >= 0, i < records.count else { return nil }
+        return records[i].id
     }
 
     /// Poll-driven hover: inside -> expand immediately; outside -> collapse
@@ -1356,10 +1443,13 @@ final class RailWindow {
         // the way to a scrollbar would throw the whole roster open.
         let revealed = updateHiddenState(inside: inside, store: store)
 
-        if justEntered {
-            // The user just looked at the rail: this is the only moment the marker has
-            // to be true, which is why nothing polls for it.
-            focus.refreshIfStale()
+        if inside {
+            // WHILE the user is looking, not only as they arrive. Switching TABS inside
+            // an already-frontmost terminal fires no activation notification at all, so
+            // an enter-edge-only refresh left the marker on the previous session until
+            // the cursor left and came back — the owner saw it as the underline lagging.
+            // Only ever while hovering, so this still costs nothing at rest.
+            focus.refreshIfStale(maxAge: justEntered ? 0 : RailWindow.hoverFocusFreshness)
             syncFocusedSlot()
         }
         if inside || store.islandPinned || interaction.state.isPinned {

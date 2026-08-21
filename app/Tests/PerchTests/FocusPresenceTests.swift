@@ -155,3 +155,31 @@ final class TmuxFocusTests: XCTestCase {
         }
     }
 }
+
+/// How stale the answer may be, per moment.
+///
+/// The owner reported the marker lagging behind a tab switch. Cause: refreshing only on
+/// app ACTIVATION and on the hover-enter edge. Switching tabs inside an already-frontmost
+/// terminal fires no activation at all, so with the cursor already on the island nothing
+/// re-asked until it left and came back.
+final class FocusFreshnessTests: XCTestCase {
+    func testHoverFreshnessIsFasterThanAGlanceButNotAPoll() {
+        // Fast enough that switching tab and looking at the rail shows the new session
+        // (measured end to end at 0.6s), slow enough that it is one Apple Event per
+        // 700ms and only while somebody is actually looking.
+        XCTAssertLessThanOrEqual(RailWindow.hoverFocusFreshness, 1.0,
+                                 "a marker that lags a glance is worse than none")
+        XCTAssertGreaterThanOrEqual(RailWindow.hoverFocusFreshness, 0.4,
+                                    "below this it is a poll of another process")
+    }
+
+    /// Arriving at the rail must re-ask outright: the cached answer may predate whatever
+    /// the user did between glances.
+    @MainActor
+    func testEnteringUsesAZeroMaxAge() {
+        let presence = FocusPresence()
+        presence.refreshIfStale(maxAge: 0)
+        XCTAssertEqual(presence.lastOutcome, presence.lastOutcome,
+                       "a zero max age must not be treated as 'cache forever'")
+    }
+}

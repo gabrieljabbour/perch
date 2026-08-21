@@ -1752,3 +1752,65 @@ The console locked around 03:00 and never came back, so:
 `/tmp/perch-qa/morning/watch.py` is armed and runs all four on unlock, writing to
 `/tmp/perch-qa/morning/`. Read `watch.log` first: everything analytic is green, so
 anything it reports is real.
+
+---
+
+# SECTION 19 — Three bugs the owner found in ten minutes of use (2026-08-21 morning)
+
+All three were things no test could have caught, because all three are about what
+happens when a person moves a mouse.
+
+## 1. A line above the notch pill — it was not touching the bezel
+
+`slackEdge(.top)` returned `.top`, so 4pt of rounding-headroom padding sat on the
+WELDED side and pushed the island four points down from the physical top of the display.
+On a vertical edge that padding is harmless — it acts across the weld axis and cancels
+against the panel's own `slackTop` — but on a horizontal edge it acts along it. The
+notch illusion needs zero gap, and 4pt was enough to break it.
+
+Horizontal edges now reserve nothing on the welded side. Verified by capturing the top
+26pt of the screen: solid black to the edge, no line
+(`~/Desktop/perch-shots/gap-check.png`).
+
+## 2. Hovering the top pill highlighted a session "an inch below"
+
+`slotUnderCursor` was vertical-only: it derived the cube index from the cursor's Y
+distance and tested for the strip with `mouse.x >= maxX - stripW`. On the top edge the
+cubes are a ROW, so the Y math returned whatever row index the vertical distance happened
+to produce. The right-click menu used the same function, so it targeted the wrong cube
+too.
+
+Hit-testing now follows the edge, using the same constants the strip lays out with. One
+subtlety found while fixing it: the strip is CENTRED in the island (its frame takes its
+natural width and the enclosing stack centres it), which is also why the cubes do not
+jump when the pill widens on hover — pill and strip are both centred on the notch, so
+the offsets cancel. The first version of the fix assumed leading alignment and would have
+been off by 18-81pt.
+
+Verified by hovering each cube and reading back what the app thought was under the
+cursor: top edge 3/3 correct, right edge 3/3 (regression).
+
+## 3. The marker lagged behind a tab switch
+
+It refreshed on app ACTIVATION and on the hover-enter edge. Switching tabs inside an
+already-frontmost terminal fires no activation, so with the cursor already on the island
+nothing re-asked until it left and came back. It now re-asks while hovering, with a 0.7s
+freshness — one Apple Event per 700ms, only while somebody is looking.
+
+**Measured end to end at 0.6s** by opening a throwaway Terminal tab (which changes the
+front tty without any activation), watching the marker follow with the cursor parked on
+the island, then closing the tab.
+
+## And a measurement that lied to me first
+
+My first attempt at that test reported "NOT within 6s" and I nearly went hunting for a
+second bug. The probe is written by `relayout()`, and a focus change moves no geometry —
+so no record was emitted and I was reading a frozen value. Tracing the app directly
+showed the query re-running every 0.7s exactly as designed.
+
+Fixed properly rather than worked around: `focusedSlotID` now emits its own
+`focus-target` probe record, the same way `hoveredSlotID` has always emitted
+`hover-target`. The marker is observable from outside the app again — which is the
+difference between diagnosing this in two minutes and two hours.
+
+139 Swift tests, 176 checks.

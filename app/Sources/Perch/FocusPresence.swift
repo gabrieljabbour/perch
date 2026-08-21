@@ -79,12 +79,20 @@ final class FocusPresence: ObservableObject {
         refresh(force: true)
     }
 
-    /// Called when the user looks at the rail. Cheap by design: it re-uses a result
-    /// less than two seconds old.
-    func refreshIfStale() { refresh(force: false) }
+    /// Called while the user is looking at the rail. Cheap by design: it re-uses a
+    /// recent result rather than asking again.
+    ///
+    /// `maxAge` exists because the right answer differs by moment: arriving at the rail
+    /// should re-ask immediately (0), while hovering can accept a fraction of a second
+    /// old. The default is the 2s cache used for app-activation refreshes.
+    func refreshIfStale(maxAge: TimeInterval? = nil) {
+        refresh(force: false, maxAge: maxAge ?? Self.freshness)
+    }
 
-    private func refresh(force: Bool) {
-        if !force, let at = cachedAt, Date().timeIntervalSince(at) < Self.freshness {
+    private func refresh(force: Bool, maxAge: TimeInterval? = nil) {
+        let allowed = maxAge ?? Self.freshness
+        if !force, allowed > 0, let at = cachedAt,
+           Date().timeIntervalSince(at) < allowed {
             return
         }
         cachedAt = Date()
