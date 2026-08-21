@@ -50,6 +50,23 @@ Extras that came out of it: Quit (the app could only be stopped with launchctl),
 `derive_handle` tty bug (6 of 9 sessions had no tty or pid), and the focus marker's
 edge-awareness.
 
+## Added after the queue was done (04:00-04:40)
+
+- **Quit** — Settings and the rail menu; unloads the LaunchAgent first, or KeepAlive
+  restarts the app within a second (QA "Quit").
+- **tmux panes** — the focus marker follows the focused pane, not the client shell. A
+  test written for the hazard caught tmux answering a bogus `-c` with its own current
+  pane, which would have marked a cube whenever any terminal was frontmost (QA "tmux").
+- **`RevealPolicy`** — hide-until-hovered was shipped untestable (wall clock inside the
+  15Hz poll); extracted and pinned with nine tests (QA "Hide-until-hovered").
+- **`GeometryCombinationSweep`** — every edge x surface x eyes x fleet x notch x display.
+  Found a real bug on its first run: notch fusion made the top placement weld above the
+  visible frame while the panel was still clamped to it, so with a large fleet the
+  window clipped its own content (QA "A sweep").
+- **Idle cost 6.40% -> 2.26% of a core**, measured with cumulative-CPU deltas and a
+  sampling profiler: polls and the transcript scan were running with the screen off, and
+  `allRecords` was rebuilding 275 records several times a second (QA "Idle cost").
+
 ## What is still owed, and it all needs an unlocked screen
 
 `/tmp/perch-qa/morning/watch.py` is running and fires on unlock. It will:
@@ -75,6 +92,11 @@ Also owed, in value order:
    sub-frame CGDisplayStream probe before anyone edits the animation path.
 4. The click checks have never landed a real click — they were written and exercised
    with the gate forced open, but the lock screen means no run has proven them.
+5. `perch-check` has not run since the Quit, sweep and idle-cost commits — the display
+   went to sleep. All 127 Swift tests pass; the optical layer is owed.
+6. The last 2.26% of idle CPU: the 1Hz registry scan and its fan-out. Throttling it
+   while the screens sleep should roughly halve it, but verify freshness-on-wake with
+   the screen ON before believing it.
 
 ## Rules for the night
 
