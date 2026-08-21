@@ -62,6 +62,18 @@ enum SurfaceMeasure {
 
     private static var cachedWelcomeHeight: CGFloat?
 
+    // MARK: Settings
+
+    /// Settings is measured, not cached: its height depends on the CURRENT values
+    /// (the appearance row is taller than a plain toggle row, and detail text wraps
+    /// differently per state), and it is opened rarely enough that ~1ms per relayout
+    /// is invisible. Caching it by value would be a cache keyed on the thing the user
+    /// is actively changing.
+    static func settingsIslandHeight() -> CGFloat {
+        islandHeight(of: SettingsView(onDismiss: {}, onShowTour: {}),
+                     width: unifiedContentWidth)
+    }
+
     // MARK: Session cards
 
     /// Height of one session card. Keyed by everything the card renders, so a

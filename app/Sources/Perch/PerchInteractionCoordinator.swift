@@ -20,11 +20,13 @@ final class PerchInteractionCoordinator: ObservableObject {
         case libraryRename(SessionID)
         /// The first-run greeting: a pinned surface with no session behind it.
         case welcome
+        /// Preferences: like the greeting, a pinned surface with no session behind it.
+        case settings
 
         var isPinned: Bool {
             switch self {
             case .pinnedOverview, .pinnedDetail, .rename,
-                 .library, .libraryDetail, .libraryRename, .welcome:
+                 .library, .libraryDetail, .libraryRename, .welcome, .settings:
                 return true
             case .collapsed, .transientOverview:
                 return false
@@ -36,7 +38,8 @@ final class PerchInteractionCoordinator: ObservableObject {
             case let .pinnedDetail(sessionID), let .rename(sessionID),
                  let .libraryDetail(sessionID), let .libraryRename(sessionID):
                 return sessionID
-            case .collapsed, .transientOverview, .pinnedOverview, .library, .welcome:
+            case .collapsed, .transientOverview, .pinnedOverview, .library, .welcome,
+                 .settings:
                 return nil
             }
         }
@@ -55,6 +58,7 @@ final class PerchInteractionCoordinator: ObservableObject {
         case collapse
         case escape
         case showWelcome
+        case showSettings
     }
 
     @Published private(set) var state: State
@@ -85,6 +89,7 @@ final class PerchInteractionCoordinator: ObservableObject {
     @discardableResult func collapse() -> Bool { send(.collapse) }
     @discardableResult func escape() -> Bool { send(.escape) }
     @discardableResult func showWelcome() -> Bool { send(.showWelcome) }
+    @discardableResult func showSettings() -> Bool { send(.showSettings) }
 
     /// Pure reducer used by both the coordinator and focused transition tests.
     /// nil means the event is illegal in the supplied state. Legal no-ops are
@@ -110,12 +115,13 @@ final class PerchInteractionCoordinator: ObservableObject {
              (.libraryDetail, .hoverEntered), (.libraryDetail, .hoverLeft),
              (.libraryRename, .hoverEntered), (.libraryRename, .hoverLeft):
             return state
-        case (.welcome, .hoverEntered), (.welcome, .hoverLeft):
+        case (.welcome, .hoverEntered), (.welcome, .hoverLeft),
+             (.settings, .hoverEntered), (.settings, .hoverLeft):
             return state
 
         // Pinning promotes an overview; it does not toggle or close one.
         case (.collapsed, .pin), (.transientOverview, .pin), (.pinnedOverview, .pin),
-             (.welcome, .pin):
+             (.welcome, .pin), (.settings, .pin):
             return .pinnedOverview
 
         case (.transientOverview, .showLibrary), (.pinnedOverview, .showLibrary):
@@ -127,7 +133,8 @@ final class PerchInteractionCoordinator: ObservableObject {
              let (.transientOverview, .select(sessionID)),
              let (.pinnedOverview, .select(sessionID)),
              let (.pinnedDetail, .select(sessionID)),
-             let (.welcome, .select(sessionID)):
+             let (.welcome, .select(sessionID)),
+             let (.settings, .select(sessionID)):
             return .pinnedDetail(sessionID)
 
         case let (.library, .select(sessionID)),
@@ -161,6 +168,10 @@ final class PerchInteractionCoordinator: ObservableObject {
         case (_, .showWelcome):
             return .welcome
 
+        // Settings behaves the same way: reachable from any state, left by any exit.
+        case (_, .showSettings):
+            return .settings
+
         // Explicit collapse is idempotent and is valid from every state.
         case (_, .collapse):
             return .collapsed
@@ -177,7 +188,8 @@ final class PerchInteractionCoordinator: ObservableObject {
              (.pinnedDetail, .escape),
              (.library, .escape),
              (.libraryDetail, .escape),
-             (.welcome, .escape):
+             (.welcome, .escape),
+             (.settings, .escape):
             return .collapsed
 
         default:

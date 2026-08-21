@@ -755,6 +755,8 @@ def main():
             first_click_scenario(res, verbose=args.verbose)
             surface_scenario(res, "seeall", "needs_input,working,idle", "seeall",
                              verbose=args.verbose)
+            surface_scenario(res, "settings", "needs_input,working,idle", "settings",
+                             verbose=args.verbose)
             card_height_ignores_fleet(res)
             icon_noop(res)
         code = res.report()

@@ -21,8 +21,15 @@ final class Prefs: ObservableObject {
         var isEmpty: Bool { (symbol ?? "").isEmpty && (emoji ?? "").isEmpty }
     }
 
+    /// How the island's silhouette is filled. `solid` is the near-black bezel look
+    /// Perch shipped with; `glass` is a translucent material that picks up the
+    /// wallpaper behind it.
+    enum Appearance: String, Codable, CaseIterable {
+        case solid, glass
+    }
+
     private struct Store: Codable {
-        var v: Int = 4
+        var v: Int = 5
         var icons: [String: Icon] = [:]
         var aliases: [String: String] = [:]
         var pinnedSessionIDs: Set<String> = []
@@ -34,8 +41,23 @@ final class Prefs: ObservableObject {
         /// puts them back on the rail — see SessionHistoryStore.isRailEligible.
         var hiddenRailSessions: Set<String> = []
 
+        // MARK: v5 — the settings surface
+        //
+        // Every default below is TODAY'S BEHAVIOUR, so an existing install that has
+        // never opened Settings looks and behaves exactly as it did before v5. A
+        // preference whose default changes the app is a preference that breaks it for
+        // everyone who never asked for it.
+
+        /// The face. Off stops the 15Hz eye model as well as hiding the eyes, and
+        /// removes the eye row from the collapsed rail's height.
+        var showEyes: Bool = true
+        var appearance: Appearance = .solid
+        /// Hide the island entirely until the cursor reaches the screen edge.
+        var hideUntilHover: Bool = false
+
         private enum CodingKeys: String, CodingKey {
             case v, icons, aliases, pinnedSessionIDs, hiddenRailSessions, hasSeenWelcome
+            case showEyes, appearance, hideUntilHover
         }
 
         init() {}
@@ -50,6 +72,10 @@ final class Prefs: ObservableObject {
             pinnedSessionIDs = try c.decodeIfPresent(Set<String>.self, forKey: .pinnedSessionIDs) ?? []
             hiddenRailSessions = try c.decodeIfPresent(Set<String>.self, forKey: .hiddenRailSessions) ?? []
             hasSeenWelcome = try c.decodeIfPresent(Bool.self, forKey: .hasSeenWelcome) ?? false
+            // Absent (any pre-v5 file) means "the way it was", not "off".
+            showEyes = try c.decodeIfPresent(Bool.self, forKey: .showEyes) ?? true
+            appearance = try c.decodeIfPresent(Appearance.self, forKey: .appearance) ?? .solid
+            hideUntilHover = try c.decodeIfPresent(Bool.self, forKey: .hideUntilHover) ?? false
         }
     }
 
@@ -195,6 +221,30 @@ final class Prefs: ObservableObject {
         save()
     }
 
+    // MARK: Settings (v5)
+
+    var showEyes: Bool { store.showEyes }
+    var appearance: Appearance { store.appearance }
+    var hideUntilHover: Bool { store.hideUntilHover }
+
+    func setShowEyes(_ on: Bool) {
+        guard store.showEyes != on else { return }
+        store.showEyes = on
+        save()
+    }
+
+    func setAppearance(_ appearance: Appearance) {
+        guard store.appearance != appearance else { return }
+        store.appearance = appearance
+        save()
+    }
+
+    func setHideUntilHover(_ on: Bool) {
+        guard store.hideUntilHover != on else { return }
+        store.hideUntilHover = on
+        save()
+    }
+
     func clear(for f: SessionFile) {
         for key in Self.keys(for: f) { store.icons.removeValue(forKey: key) }
         save()
@@ -234,7 +284,7 @@ final class Prefs: ObservableObject {
         decoded.aliases = decoded.aliases.reduce(into: [:]) { valid, entry in
             if let alias = Self.validatedAlias(entry.value) { valid[entry.key] = alias }
         }
-        decoded.v = max(decoded.v, 4)
+        decoded.v = max(decoded.v, 5)
         store = decoded
     }
 

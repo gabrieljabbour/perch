@@ -187,6 +187,13 @@ enum RailMenu {
         let menu = NSMenu()
         menu.delegate = delegate
 
+        // Settings first: it is the only way in. Perch has no Dock icon and no menu
+        // bar item, so right-clicking the rail is the app's entire front door.
+        let settings = NSMenuItem(title: "Settings\u{2026}",
+                                  action: #selector(Delegate.showSettings), keyEquivalent: "")
+        settings.target = delegate
+        menu.addItem(settings)
+
         let tour = NSMenuItem(title: "How Perch works",
                               action: #selector(Delegate.showTour), keyEquivalent: "")
         tour.target = delegate
@@ -229,6 +236,10 @@ enum RailMenu {
                 try? await Task.sleep(nanoseconds: 150_000_000)
                 store?.islandPinned = false
             }
+        }
+
+        @objc func showSettings() {
+            interaction.showSettings()
         }
 
         @objc func showTour() {

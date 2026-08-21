@@ -704,3 +704,92 @@ Flakiness worth knowing: check counts vary run to run (177-182) because several
 checks are conditional, and a leftover scenario instance from a manual run will fail
 `hover-out`/`collapse-settle` in every scenario — two islands fighting over one
 cursor. Kill stray instances before believing a failure.
+
+---
+
+# SECTION 13 — Settings, and the three toggles on it (2026-08-20)
+
+Owner asked for an eyes on/off toggle, a frosted-glass option, and a hide-until-
+hovered mode. All three need a place to live, so Preferences came first — it was
+already roadmap §11.4.
+
+## The surface
+
+`.settings`, a pinned explicit surface exactly like the greeting: reached by
+right-clicking the rail (Perch has no Dock icon and no menu bar item, so that menu is
+the whole front door), sized by `SurfaceMeasure.settingsIslandHeight()` — measured at
+the real 258pt column, 344pt on this machine — and scrolled by `SurfaceScroll` if a
+short screen ever caps it. No Apply button: every control changes something visible
+the moment it is toggled, so a pending state would be a state the user cannot judge.
+
+Settings is measured on every relayout rather than cached, because its height depends
+on the values being changed (the appearance row is taller than a toggle row, and the
+detail text rewraps). ~1ms, on a surface opened rarely.
+
+## Prefs v5
+
+`showEyes: true`, `appearance: .solid`, `hideUntilHover: false` — every default is the
+behaviour that shipped, and a pre-v5 file decodes to them. `SettingsTests` asserts a
+literal v4 JSON file loads, keeps its face, stays solid, stays visible, and is not
+re-greeted.
+
+## Eyes off is a geometry change, not a hidden view
+
+Three things happen: `EyesView` is not built, `EyeModel.stop()` cancels the blink
+task, the saccade task and the 15Hz cursor poll (a hidden face that still published
+pupil offsets would be the worst of both), and `IslandMetrics.collapsedHeight` drops
+`eyeH + eyeGap` so the rail has no dead band at the top. Verified: 126pt -> 104pt with
+three cubes, still welded, anchor unmoved (`sizing-eyes-off.png`).
+
+## Glass
+
+`.ultraThinMaterial` + a `white 0.06 / 0.55` scrim. The material is what blurs the
+wallpaper; the scrim is what keeps 10.5pt secondary text readable over a bright one.
+Verified expanded over real windows (`sizing-glass-expanded.png`): text legible, the
+silhouette still reads as one object.
+
+## Hide until hovered — the timings, and why
+
+- Reveal: **immediate** (0.12s fade). The user is already looking at that spot; any
+  delay reads as broken.
+- Expand: **0.35s dwell** (`RailWindow.revealDwell`). Shorter and a cursor crossing
+  the edge toward a scrollbar throws the roster open; longer and it stops feeling like
+  a response. Deliberately longer than the 0.25s collapse grace so a wobbling cursor
+  cannot drive a reveal/expand/collapse loop.
+- **Attention overrides the setting entirely**, and so does any pinned surface.
+- `relayout()` no longer forces `alphaValue = 1` when ordering the panel front, which
+  would have flashed a hidden island onto the screen on every registry tick.
+
+Verified as three captures at one hover: `sizing-hide-away.png` (bare wallpaper —
+nothing drawn), `sizing-hide-revealed-fast.png` (collapsed rail at 0.2s, correctly NOT
+expanded), and the expanded overview after the dwell.
+
+## Verification
+
+80/80 Swift tests (12 new in `SettingsTests`), 186/186 `perch-check` including a new
+`settings` surface scenario, and every state photographed. `OnboardingPrefsTests`'
+on-disk version assertion moved 4 -> 5 deliberately.
+
+**Flakiness, unresolved:** one full run in three reported a single failure that did not
+reproduce on two consecutive clean runs, and check counts still vary run to run. Two
+scenarios' timing is marginal. This is exactly what the queued "make the verification
+system genuinely useful" work should fix; do not treat a lone failure as a regression
+without a second run.
+
+## Amplifier mark, delegated (2026-08-20)
+
+Two rounds, both by agents, verified on the live rail here:
+
+1. The placeholder letter "A" became a growing wave — three half-cycles crossing a
+   centreline, each swing larger, reading as gain rather than a loudspeaker.
+2. Purple, per owner request, done as a two-ink mark: a near-black violet casing at
+   1.85x weight under a purple-to-white gradient core. Measured WCAG contrast on every
+   state colour, worst case 4.75:1 on the spawned violet; the ink is deliberately kept
+   out of the 0.24-0.31 luminance band so an Amplifier cube can never read as a
+   "starting" cube or echo the pinned violet frame. Worth recording: the previous
+   all-white mark measured **1.47:1 on confirm amber** — it was dissolving on exactly
+   the cube that is asking you for something. Ink coverage 10.8% -> 18.6%, in family
+   with Clawd's 26%.
+
+Still owed on the mark: how it looks at 0.5/0.58 opacity (ended and stale-working
+tiles) and beside the pinned frame live.

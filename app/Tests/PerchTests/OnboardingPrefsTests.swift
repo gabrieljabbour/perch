@@ -47,7 +47,10 @@ final class OnboardingPrefsTests: XCTestCase {
 
         prefs.markWelcomeSeen()   // forces a save so the migration lands on disk
         let raw = rawStore(at: url)
-        XCTAssertEqual(raw["v"] as? Int, 4)
+        // The CURRENT schema version — v5 added the settings surface. An old file is
+        // read, migrated and written forward; bump this deliberately when the schema
+        // moves, and check the new keys default to the old behaviour while you are here.
+        XCTAssertEqual(raw["v"] as? Int, 5)
         XCTAssertEqual(raw["hasSeenWelcome"] as? Bool, true)
 
         let reloaded = Prefs(url: url)

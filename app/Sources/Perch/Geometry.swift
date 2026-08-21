@@ -78,8 +78,12 @@ enum IslandMetrics {
     /// Margin added around the hover trigger for edge wobble.
     static let hoverMargin: CGFloat = 6
 
-    static func collapsedHeight(slotCount n: Int) -> CGFloat {
-        padV * 2 + eyeH + eyeGap + CGFloat(n) * tileH + CGFloat(max(n - 1, 0)) * tileGap
+    /// `showEyes: false` removes the face's row AND its gap, because a rail with an
+    /// empty 22pt band at the top reads as a rendering bug rather than as a setting.
+    /// The default keeps every existing call site and golden value unchanged.
+    static func collapsedHeight(slotCount n: Int, showEyes: Bool = true) -> CGFloat {
+        let face = showEyes ? eyeH + eyeGap : 0
+        return padV * 2 + face + CGFloat(n) * tileH + CGFloat(max(n - 1, 0)) * tileGap
     }
 
     /// Single source of truth for island height — used by BOTH the panel and the
@@ -91,8 +95,9 @@ enum IslandMetrics {
     /// those pixels vanished out from under the very cursor that triggered the
     /// expansion — un-hover, collapse, re-hover, at 4Hz. That was the "it jumps to
     /// the middle of the screen" bug. The floor below is load-bearing.
-    static func panelHeight(slotCount n: Int, signalCount: Int, expanded: Bool) -> CGFloat {
-        let collapsed = collapsedHeight(slotCount: n)
+    static func panelHeight(slotCount n: Int, signalCount: Int, expanded: Bool,
+                            showEyes: Bool = true) -> CGFloat {
+        let collapsed = collapsedHeight(slotCount: n, showEyes: showEyes)
         if !expanded { return collapsed }
         _ = signalCount // Kept in the API so existing probes retain their schema.
         let unified = min(unifiedCap, 152 + CGFloat(min(n, 6)) * 42)
@@ -118,6 +123,8 @@ enum IslandSurface: Equatable, Sendable {
     case library
     /// The first-run greeting.
     case welcome
+    /// Preferences.
+    case settings
 
     /// True when the user clicked to get here, so content may drive the height.
     var isExplicit: Bool { self != .overview }
@@ -133,6 +140,9 @@ struct IslandLayout: Equatable {
     let slotCount: Int
     let signalCount: Int
     let surface: IslandSurface
+    /// The face occupies a row of the collapsed rail, so switching it off is a
+    /// geometry change, not just a hidden view.
+    let showEyes: Bool
     /// What the surface's content actually needs, in ISLAND height (content plus
     /// `padV` top and bottom), measured by `SurfaceMeasure` at the width the island
     /// really gives it. nil = not measured; the fallback constants are used.
@@ -143,18 +153,22 @@ struct IslandLayout: Equatable {
     let contentHeight: CGFloat?
 
     init(visible: CGRect, slotCount: Int, signalCount: Int = 0,
-         surface: IslandSurface = .overview, contentHeight: CGFloat? = nil) {
+         surface: IslandSurface = .overview, contentHeight: CGFloat? = nil,
+         showEyes: Bool = true) {
         self.visible = visible
         self.slotCount = slotCount
         self.signalCount = signalCount
         self.surface = surface
         self.contentHeight = contentHeight
+        self.showEyes = showEyes
     }
 
     var isLibrary: Bool { surface == .library }
     var isWelcome: Bool { surface == .welcome }
 
-    var collapsedHeight: CGFloat { IslandMetrics.collapsedHeight(slotCount: slotCount) }
+    var collapsedHeight: CGFloat {
+        IslandMetrics.collapsedHeight(slotCount: slotCount, showEyes: showEyes)
+    }
 
     /// What the surface would like if the screen were infinite. Screen-independent
     /// on purpose: `expandedHeight` is the only place the display gets a vote, so
@@ -164,11 +178,12 @@ struct IslandLayout: Equatable {
         case .overview:
             // Unchanged: fleet count only. Hover owns this surface (invariant 4).
             return IslandMetrics.panelHeight(slotCount: slotCount,
-                                             signalCount: signalCount, expanded: true)
+                                             signalCount: signalCount, expanded: true,
+                                             showEyes: showEyes)
         case .detail:
             return max(contentHeight ?? IslandMetrics.detailHeight,
                        IslandMetrics.minSurfaceHeight)
-        case .welcome:
+        case .welcome, .settings:
             return max(contentHeight ?? IslandMetrics.welcomeHeight,
                        IslandMetrics.minSurfaceHeight)
         case .library:

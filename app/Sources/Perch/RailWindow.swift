@@ -46,6 +46,18 @@ final class EyeModel: ObservableObject {
         }
     }
 
+    /// Give the face back its cost when the user turns it off. Hiding the view would
+    /// leave three timers running — blink, saccade, and a 15Hz cursor poll that
+    /// publishes pupil offsets nothing draws.
+    func stop() {
+        blinkTask?.cancel(); blinkTask = nil
+        saccadeTask?.cancel(); saccadeTask = nil
+        cursorTimer?.invalidate(); cursorTimer = nil
+        pupilOffset = .zero
+        lidScale = 1
+        happy = false
+    }
+
     /// Any real state change wakes the bird instantly and resets the sleep clock.
     func poke() {
         quietSince = Date()
@@ -192,6 +204,7 @@ struct RailView: View {
     let onOpen: (Slot) -> Void
     let onResume: (HistoricalSession) -> Void
 
+    @ObservedObject private var prefs = Prefs.shared
     @State private var stretchY: CGFloat = 1.0
     @State private var overviewLens: SessionStatusLens = .all
 
@@ -209,7 +222,8 @@ struct RailView: View {
         // local so the rail can draw before the first relayout.
         let islandH = expanded
             ? geometry.expandedHeight
-            : RailWindow.collapsedHeight(slotCount: records.count)
+            : IslandMetrics.collapsedHeight(slotCount: records.count,
+                                            showEyes: prefs.showEyes)
 
         // The island is sized here but the PANEL is sized by relayout() from the
         // same panelHeight() — and host.sizingOptions = [] stops this view from
@@ -235,7 +249,7 @@ struct RailView: View {
         }
         .frame(width: islandW, height: islandH, alignment: .topTrailing)
         .clipShape(IslandShape(tipRadius: expanded ? 16 : 8))
-        .background(IslandShape(tipRadius: expanded ? 16 : 8).fill(Color(white: 0.05)))
+        .background(islandFill(expanded: expanded))
         .overlay(
             IslandShape(tipRadius: expanded ? 16 : 8)
                 .stroke(Palette.confirm, lineWidth: 1.5)
@@ -279,6 +293,30 @@ struct RailView: View {
         }
     }
 
+    /// The silhouette's fill, per the Appearance setting.
+    ///
+    /// Glass is a real `.ultraThinMaterial`, not a translucent colour: a material
+    /// blurs what is behind it, and without the blur the wallpaper's own contrast
+    /// comes straight through and 10.5pt secondary text becomes unreadable over a
+    /// bright photo. The dark scrim on top of it is what keeps white type legible —
+    /// dropped, this looked beautiful over a dark wallpaper and illegible over a
+    /// light one, which is exactly the class of bug the owner's friend's machine
+    /// would have found.
+    ///
+    /// Solid stays byte-for-byte what shipped: one flat near-black fill.
+    @ViewBuilder
+    private func islandFill(expanded: Bool) -> some View {
+        let shape = IslandShape(tipRadius: expanded ? 16 : 8)
+        switch prefs.appearance {
+        case .solid:
+            shape.fill(Color(white: 0.05))
+        case .glass:
+            shape
+                .fill(.ultraThinMaterial)
+                .overlay(shape.fill(Color(white: 0.06).opacity(0.55)))
+        }
+    }
+
     // MARK: The strip — eyes + tiles, welded to the bezel in BOTH states
 
     /// A tile's position IS its identity, so the column never moves, never
@@ -288,13 +326,19 @@ struct RailView: View {
     /// Tiles are a MAP. The signal rows beside them are a QUEUE (priority-ordered).
     /// The map is what keeps the display honest; the queue answers "what next".
     private var strip: some View {
-        VStack(spacing: RailWindow.eyeGap) {
-            EyesView(eyes: eyes)
-                .contentShape(Rectangle())
-                .onTapGesture {
-                    interaction.pin()
-                    syncExpansion()
-                }
+        VStack(spacing: prefs.showEyes ? RailWindow.eyeGap : 0) {
+            // The face is one instance in both island states (see the note above), so
+            // this is the only place it exists — switching it off here also removes
+            // the row from IslandMetrics.collapsedHeight, and RailWindow stops the
+            // 15Hz eye model. Hiding the view alone would keep paying for it.
+            if prefs.showEyes {
+                EyesView(eyes: eyes)
+                    .contentShape(Rectangle())
+                    .onTapGesture {
+                        interaction.pin()
+                        syncExpansion()
+                    }
+            }
             VStack(spacing: RailWindow.tileGap) {
                 ForEach(railRecords) { record in
                     let slot = record.slot
@@ -362,6 +406,11 @@ struct RailView: View {
                 overview(pinned: true)
             case .welcome:
                 SurfaceScroll { WelcomeView(onDismiss: collapse) }
+            case .settings:
+                SurfaceScroll {
+                    SettingsView(onDismiss: collapse,
+                                 onShowTour: { interaction.showWelcome(); syncExpansion() })
+                }
             case .collapsed, .transientOverview:
                 overview(pinned: false)
             }
@@ -469,7 +518,8 @@ struct RailView: View {
     private var surfaceIsExplicit: Bool {
         switch interaction.state {
         case .collapsed, .transientOverview, .pinnedOverview: return false
-        case .pinnedDetail, .rename, .library, .libraryDetail, .libraryRename, .welcome:
+        case .pinnedDetail, .rename, .library, .libraryDetail, .libraryRename, .welcome,
+             .settings:
             return true
         }
     }
@@ -565,6 +615,8 @@ final class RailWindow {
 
     private var hoverTimer: Timer?
     private var collapseAt: Date?
+    /// When the cursor entered the edge zone, for the hide-until-hovered dwell.
+    private var revealedAt: Date?
     /// Where the island sits when collapsed. Recomputed on every relayout and
     /// read by hoverZone, which must stay independent of the expansion state.
     private var collapsedRect: NSRect = .zero
@@ -677,7 +729,7 @@ final class RailWindow {
                 return f.event == .working || f.event == .needsInput || f.event == .blocked
             }
         }
-        eyes.start()
+        syncEyes()
 
         // SwiftUI .onHover tracking areas go stale when the panel's frame
         // animates (= the "stuck-open island" bug), so hover is polled at
@@ -716,7 +768,10 @@ final class RailWindow {
 
         Prefs.shared.objectWillChange
             .receive(on: RunLoop.main)
-            .sink { [weak self] _ in self?.relayout() }
+            .sink { [weak self] _ in
+                self?.syncEyes()
+                self?.relayout()
+            }
             .store(in: &cancellables)
 
         interaction.$state
@@ -798,6 +853,8 @@ final class RailWindow {
             case "seeall":
                 self.interaction.pin()
                 self.interaction.showLibrary()
+            case "settings":
+                self.interaction.showSettings()
             default:
                 break
             }
@@ -1002,6 +1059,51 @@ final class RailWindow {
         return records[i].id
     }
 
+    /// How long the cursor must sit in the edge zone before a hidden island expands
+    /// to the overview. Reveal itself is immediate; only expansion waits.
+    ///
+    /// 0.35s is the number: shorter and a cursor crossing the edge on its way to a
+    /// scrollbar or a window control throws the roster open; longer and it stops
+    /// feeling like a response to what you did. It is deliberately longer than the
+    /// 0.25s collapse grace, so a wobbling cursor cannot get the island into a
+    /// reveal/expand/collapse loop.
+    static let revealDwell: TimeInterval = 0.35
+
+    /// Applies "hide until hovered" and reports whether the island may expand.
+    ///
+    /// Attention overrides the setting: a session that is waiting on the user is a
+    /// debt, and hiding a debt is the one thing this app must never do. Pinned
+    /// surfaces override it too — the user is reading something.
+    private func updateHiddenState(inside: Bool, store: SessionStore) -> Bool {
+        guard Prefs.shared.hideUntilHover else {
+            revealedAt = nil
+            if panel.alphaValue != 1 { panel.alphaValue = 1 }
+            return true
+        }
+        let mustShow = !store.attentionQueue.isEmpty || store.islandPinned
+            || interaction.state.isPinned
+        let visible = inside || mustShow
+        if visible {
+            if revealedAt == nil { revealedAt = Date() }
+            if panel.alphaValue != 1 {
+                NSAnimationContext.runAnimationGroup { ctx in
+                    ctx.duration = RailWindow.motionEnabled ? 0.12 : 0
+                    panel.animator().alphaValue = 1
+                }
+            }
+            // A session that needs the user may expand at once; a bare hover waits.
+            return mustShow || Date().timeIntervalSince(revealedAt ?? Date()) >= Self.revealDwell
+        }
+        revealedAt = nil
+        if panel.alphaValue != 0 {
+            NSAnimationContext.runAnimationGroup { ctx in
+                ctx.duration = RailWindow.motionEnabled ? 0.16 : 0
+                panel.animator().alphaValue = 0
+            }
+        }
+        return false
+    }
+
     /// Poll-driven hover: inside -> expand immediately; outside -> collapse
     /// after 250ms grace so the island never sticks open and never flickers.
     private func pollHover() {
@@ -1019,9 +1121,16 @@ final class RailWindow {
                 fflush(stdout)
             }
         }
+        // "Hide until I reach for it": the island is invisible while nothing needs
+        // the user, and reaching the edge brings it back. Reveal is immediate —
+        // anything slower feels broken, because the user is already looking at the
+        // spot — but EXPANDING waits for a short dwell, or brushing past the edge on
+        // the way to a scrollbar would throw the whole roster open.
+        let revealed = updateHiddenState(inside: inside, store: store)
+
         if inside || store.islandPinned || interaction.state.isPinned {
             collapseAt = nil
-            if inside { interaction.hoverEntered() }
+            if inside, revealed { interaction.hoverEntered() }
             syncExpansion()
         } else if store.islandExpanded {
             if collapseAt == nil { collapseAt = Date().addingTimeInterval(0.25) }
@@ -1043,6 +1152,16 @@ final class RailWindow {
         let overIsland = islandRect.insetBy(dx: -2, dy: -2).contains(mouse)
         if panel.ignoresMouseEvents == overIsland {
             panel.ignoresMouseEvents = !overIsland
+        }
+    }
+
+    /// Idempotent: `EyeModel.start()` already guards against double-starting, and
+    /// stop() is safe when nothing is running.
+    private func syncEyes() {
+        if Prefs.shared.showEyes {
+            eyes.start()
+        } else {
+            eyes.stop()
         }
     }
 
@@ -1110,7 +1229,9 @@ final class RailWindow {
                 fflush(stdout)
             }
             if !onScreen {
-                panel.alphaValue = 1
+                // Not unconditionally 1: with hide-until-hovered on, a relayout
+                // while the island is hidden would flash it onto the screen.
+                panel.alphaValue = Prefs.shared.hideUntilHover ? panel.alphaValue : 1
                 panel.orderFrontRegardless()
             }
         }
@@ -1234,6 +1355,7 @@ final class RailWindow {
     private var currentSurface: IslandSurface {
         switch interaction.state {
         case .welcome: return .welcome
+        case .settings: return .settings
         case .library: return .library
         case .pinnedDetail, .rename, .libraryDetail, .libraryRename: return .detail
         case .collapsed, .transientOverview, .pinnedOverview: return .overview
@@ -1247,6 +1369,8 @@ final class RailWindow {
         switch interaction.state {
         case .welcome:
             return SurfaceMeasure.welcomeIslandHeight()
+        case .settings:
+            return SurfaceMeasure.settingsIslandHeight()
         case let .pinnedDetail(id), let .rename(id),
              let .libraryDetail(id), let .libraryRename(id):
             guard let store,
@@ -1281,7 +1405,8 @@ final class RailWindow {
                      slotCount: railRecords.count,
                      signalCount: store?.attentionQueue.count ?? 0,
                      surface: currentSurface,
-                     contentHeight: currentContentHeight())
+                     contentHeight: currentContentHeight(),
+                     showEyes: Prefs.shared.showEyes)
     }
 
     private var currentExpandedWidth: CGFloat { currentLayout().expandedWidth }

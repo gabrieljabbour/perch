@@ -57,10 +57,33 @@ The measure of success is that it stays visible and useful without becoming nois
   unrelated sessions; it never filters, reorders, or removes them.
 - Recently closed sessions may appear as compact rows when the active list is
   short. **See all** is always the full history entry point.
-- The one exception to hover ownership is the first-run greeting: on a genuinely
-  fresh install the island opens once with a two-page introduction (the `.welcome`
-  surface — pinned, so hover cannot dismiss it), and it is recallable from the
-  empty rail's right-click menu via **How Perch works**.
+- Two surfaces are exceptions to hover ownership, both pinned so hover cannot
+  dismiss them: the first-run greeting (`.welcome`, recallable from the rail's
+  right-click menu via **How Perch works**) and **Settings** (`.settings`, opened
+  from the same menu). Perch has no Dock icon and no menu bar item, so
+  right-clicking the rail is the app's entire front door.
+
+### Settings (2026-08-20)
+
+Three preferences, each written through immediately with no Apply button — every
+one of them changes something the user can see the instant they toggle it:
+
+- **Show the eyes.** Off hides the face, stops the eye model's three timers, and
+  removes the face's row *and* its gap from the collapsed rail's height. A hidden
+  view that still cost 15Hz and still reserved 22pt would be a worse bug than the
+  feature.
+- **Appearance: Solid or Glass.** Solid is the original near-black silhouette.
+  Glass is a real `.ultraThinMaterial` plus a dark scrim — the material for the
+  blur, the scrim so 10.5pt secondary text stays legible over a bright wallpaper.
+  A translucent colour without the blur is unreadable over a photo.
+- **Hide until I reach for it.** The island is invisible until the cursor reaches
+  the edge; reveal is immediate, expansion waits `RailWindow.revealDwell` (0.35s)
+  so brushing past the edge does not throw the roster open. **Attention overrides
+  it**: a session waiting on the user, or any pinned surface, shows regardless.
+  Hiding a debt is the one thing this app must never do.
+
+Defaults are exactly the pre-v5 behaviour, and a pre-v5 prefs file migrates to
+them, so nobody who never opens Settings sees any change.
 
 This replaced the earlier grouped overview. The grouped browser prototype remains
 in the repository for comparison, but the owner approved the aligned model because
@@ -370,7 +393,10 @@ native implementation**.
 1. Live-test and tune the newly aligned overview/status lenses with real fleets.
 2. Tune the one-hour green completion window only after observing real use.
 3. Improve terminal focus coverage for iTerm2/tmux and exact native-app chats.
-4. Add a normal Preferences/Quit surface and notification-invasiveness controls.
+4. Quit surface and notification-invasiveness controls. (Preferences landed
+   2026-08-20: the in-rail `.settings` surface with eyes, appearance and
+   hide-until-hovered. Quit is still missing — the app can only be stopped with
+   `launchctl`/`pkill`.)
 5. Package, sign, and notarize the app. (Onboarding landed 2026-08-20: README
    install flow plus the one-shot in-rail greeting, recallable via right-click →
    **How Perch works**.)
