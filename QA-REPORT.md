@@ -1683,3 +1683,72 @@ twice. The test now pins the documented behaviour, so it stays a decision rather
 accident.
 
 137 Swift tests.
+
+---
+
+# SECTION 18 — The night in summary (2026-08-20 20:00 → 2026-08-21 05:30)
+
+Owner asked for a nine-item queue to be worked autonomously overnight. It is done, plus
+what fell out of doing it. **37 commits on `fix/adaptive-sizing`, 137 Swift tests, 50
+adapter tests, 176 deterministic checks, all green, tree clean.**
+
+## The queue
+
+| ask | outcome |
+|---|---|
+| clicking a cube opens its card | a BUG: `acceptsFirstMouse` — the first click on every surface was being swallowed (§12) |
+| eyes on/off | done, with the rail's height and the face's timers following it (§13) |
+| top / bottom / left placement, never the Dock's edge | done; placement is a value, not a shape baked into the rects (§14) |
+| the top edge must BE the notch | done — welds to the display's physical top, notch-width, cutout band left empty |
+| better titles and summaries | two visible defects fixed, measured against 60 real transcripts (§15) |
+| a real Amplifier mark | a growing wave, then purple two-ink, contrast measured on all 8 cube colours |
+| frosted glass | done, material plus a scrim so text survives a bright wallpaper (§13) |
+| hide-until-hovered | done, and later made testable (§13 + "Hide-until-hovered") |
+| a genuinely useful checker | 120s → 27s, 214 drifting → 176 fixed, 15 dead checks removed (§17) |
+| highlight the focused terminal | done for Apple Terminal, iTerm2 and tmux panes; no polling, no prompting (§16) |
+
+## What the queue turned up that nobody asked for
+
+- **The first click on every surface was being swallowed** — the headline finding.
+- **6.40% of a core burned with the display asleep**, now ~2.1%, with the remainder
+  profiled and named rather than guessed.
+- **`derive_handle` stopped its ancestor walk at the first tty-less process**, so 6 of 9
+  sessions had no `tty` or `pid` — which also disabled their liveness check.
+- **A `null` line in a transcript crashed the watcher**, taking every session's freshness
+  with it until launchd restarted it.
+- **One unknown preference value discarded the whole prefs file.**
+- Three bugs in my OWN work from earlier the same night: a summary reading
+  "Running .agen…", tmux answering for the wrong pane, and the panel clipping its own
+  island on the top edge.
+- Quit exists now, because the app could only be stopped from a terminal.
+
+## What actually found the bugs
+
+Not the unit tests, mostly. Worth recording because it should shape the next session:
+
+1. **Install it, then read what it produces.** The `.agen…` summary and the tmux
+   mis-answer came from reading the live registry after shipping, not from tests.
+2. **Sweep all the combinations, not the plausible ones.** `GeometryCombinationSweep`
+   found the panel-clipping bug on its first run, after every scenario test had passed.
+3. **Fuzz anything that parses someone else's output.** Four watcher crashes.
+4. **Always write the positive control.** My first scanner fuzz was green in 27ms having
+   parsed nothing at all; only a control asserting a VALID file is read caught it.
+5. **Measure, do not assert.** "No idle cost" was true of my change and irrelevant to
+   the app; `ps %cpu` hid it because it is a lifetime average.
+
+## Owed, and every item needs an unlocked screen
+
+The console locked around 03:00 and never came back, so:
+
+1. `perch-check`'s click checks have never landed a real click (they skip behind a lock
+   screen, and did so honestly).
+2. `perch-bezel` has not run — it refuses behind a lock screen rather than calibrating
+   against the lock wallpaper.
+3. The focus marker has not been photographed on a horizontal edge since being made
+   edge-aware, and 3pt of bar beside a 24pt cube is a judgement call.
+4. The live-registry focus check has only been seen returning `notATerminal`, which is
+   correct behind a lock screen but is not the resolve path.
+
+`/tmp/perch-qa/morning/watch.py` is armed and runs all four on unlock, writing to
+`/tmp/perch-qa/morning/`. Read `watch.log` first: everything analytic is green, so
+anything it reports is real.
