@@ -46,6 +46,10 @@ The measure of success is that it stays visible and useful without becoming nois
 - The cube's color communicates state; urgent states also retain a glyph/label so
   color is never the only signal.
 - Pinned conversations have a complete violet frame around the cube.
+- The conversation whose terminal is FRONTMOST carries a 3 pt bar on the cube's
+  inboard side — "you are here". Deliberately unlike hover (which strokes the
+  cube's outline) and pinning (a frame around it). No marker means Perch cannot
+  tell, never "no session": see §3.
 
 ### Expanded overview
 
@@ -195,6 +199,16 @@ Input detection currently works as follows:
 
 When confidence is low, show a calm or stale state; never invent “needs you.”
 
+Focused-terminal detection (2026-08-21) follows the same rule. `FocusPresence` asks
+the frontmost terminal which tty its selected tab is showing — one Apple Event, only
+for Apple Terminal and iTerm2, only when Automation is ALREADY granted
+(`askUserIfNeeded: false`, so a passive marker can never raise a permission dialog),
+refreshed on app activation and on hover-enter and never polled. The answer joins to
+the `tty` in a session's handle. Two live sessions on one tty produce NO marker;
+`cwd` is never a matching key; ended and non-local sessions are never marked. The
+Accessibility API is deliberately not used — it returns a window title rather than an
+identity, and its trust dies on every rebuild of an ad-hoc-signed binary.
+
 ## 4. Titles, summaries, and session age
 
 Perch currently requires no API key and makes no network request for naming or
@@ -204,8 +218,21 @@ Title priority is:
 
 1. the user's manual session title;
 2. the tool's own local metadata;
-3. a deterministic cleaned title from the first meaningful user prompt;
+3. the best-scoring of the user's first six prompts (`TitleQuality`);
 4. the project/folder fallback.
+
+Step 3 was "the first non-empty prompt" until 2026-08-21, which put
+`<local-command-caveat>Caveat: The messages below were…` and `GabrielJabbour` on the
+owner's rail. It now scores candidates: harness scaffolding is removed (decided by
+what SURVIVES stripping, so a message carrying both a `<system-reminder>` block and a
+real sentence keeps the sentence); leading filler is TRIMMED rather than penalised;
+mid-conversation replies ("yeah", "but", "actually") lose heavily because they
+describe a correction rather than the session; the opening prompt carries a position
+bonus so a later message must be clearly better to take the name; and pasted
+machinery, bare paths/URLs, and titles that merely repeat the folder are rejected.
+Changes here must be measured against real transcripts, not only unit tests — the
+audit over the 60 most recent found three bugs the tests had missed. `$HOME` is
+titled "Home folder", never the account name.
 
 Local metadata sources:
 
@@ -441,8 +468,15 @@ native implementation**.
 ### Near term
 
 1. Live-test and tune the newly aligned overview/status lenses with real fleets.
+   Also still open: the SUMMARY line (each row's second line) is still whatever the
+   emitter reported, only cleaned. Improving it means changing what the adapters
+   report — "the last thing the model said" is often not "what this session is
+   doing" — which is an adapter change with its own verification story.
 2. Tune the one-hour green completion window only after observing real use.
 3. Improve terminal focus coverage for iTerm2/tmux and exact native-app chats.
+   (The reverse direction — highlighting the cube whose terminal is frontmost —
+   landed 2026-08-21 for Apple Terminal and iTerm2; see §3. tmux panes and WezTerm
+   remain unmatched, and both are plain fork-based queries when wanted.)
 4. Quit surface and notification-invasiveness controls. (Preferences landed
    2026-08-20: the in-rail `.settings` surface with eyes, appearance and
    hide-until-hovered. Quit is still missing — the app can only be stopped with
