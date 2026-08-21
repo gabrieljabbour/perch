@@ -284,3 +284,44 @@ frontmost window and which pane/tab is focused, and how to map that to a session
 `NSWorkspace.didActivateApplication` is free and gives the app, but pane/tab identity
 needs the Accessibility API (a trust prompt) or per-terminal scripting. The ASE
 `handle` (kind/tty/pid) is the mapping key that already exists.
+
+
+---
+
+## BUG-VIS-1: how to measure it, when someone has a screen (spec, 2026-08-21)
+
+Deferred again tonight, deliberately, and this time with the design written down so the
+next attempt does not start from scratch.
+
+The claim: the island reads DETACHED from the bezel for ~140-180ms mid-expansion, seen
+in 1-2 of 8 strobe samples across four runs. The reason it is still unresolved is that
+`screencapture` has a ~150-200ms exposure floor, so "140ms" and "180ms" samples overlap
+and the pattern may be the instrument rather than the app.
+
+**Do not build it with screen capture.** ScreenCaptureKit needs a Screen Recording
+grant (a prompt, from a passive widget, for a diagnostic) and CGDisplayStream is
+deprecated. Both measure PIXELS, which is more than the question needs.
+
+**Build it as self-report instead.** The question is only "where was the island's welded
+edge, per frame, during the spring". SwiftUI can answer that at frame rate with no
+permission at all: a `GeometryReader` on the island's own background, reporting
+`frame(in: .global)` on every layout pass, gated behind `PERCH_STROBE=1` so it is inert
+in normal use.
+
+Two conversions are the whole difficulty, and both must be validated against a known-good
+static frame BEFORE trusting any animated sample:
+
+1. SwiftUI's `.global` is the WINDOW's coordinate space, y-down from the window's
+   top-left. The probe's rects are screen coordinates, y-up from the main display's
+   bottom-left. So `islandScreenMaxX = panel.minX + local.maxX` and
+   `islandScreenTop = panel.maxY - local.minY`.
+2. The panel is 532pt wide with the island inset inside it, so a conversion error looks
+   exactly like the bug being investigated. Calibrate by comparing a COLLAPSED,
+   settled sample against `relayout`'s own `islandRect` for the same moment: they must
+   agree to a fraction of a point. If they do not, the instrument is wrong, and no
+   animated sample from it means anything.
+
+Then: hover 20 times, take the max `edgeGap` over all frames per expansion, and report
+the distribution. If the max is under half a point, BUG-VIS-1 was the camera and the
+note in QA-REPORT should say so. If it is not, the frames themselves say when in the
+spring it happens, which is what a bisect needs.
