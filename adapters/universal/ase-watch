@@ -237,14 +237,26 @@ def read_complete_range(path, start=0):
 
 
 def jsonl(lines):
+    """Valid JSON OBJECTS from a transcript, skipping anything else.
+
+    The object check is not pedantry. A line containing `null` or a bare array parses
+    fine and then explodes at the first `.get()` — which raised out of `observe()`, and
+    a raise here kills the whole watcher, so every session's state goes stale until
+    launchd restarts it. Found by fuzzing: 4 of 32 hostile transcripts crashed it.
+
+    A torn last line mid-write is normal and not an error; so is a producer writing
+    something this parser has never seen.
+    """
     for line in lines:
         line = line.strip()
         if not line:
             continue
         try:
-            yield json.loads(line)
+            record = json.loads(line)
         except Exception:
-            continue          # a torn last line mid-write is normal, not an error
+            continue
+        if isinstance(record, dict):
+            yield record
 
 
 def decode_project_dir(name):

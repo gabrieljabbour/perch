@@ -1599,3 +1599,28 @@ with "Needs input for:", and the stale tool line only as a last resort.
 
 Three tests, including one asserting the negative directly — whatever this build maps to
 needs_input, the line must never be the last tool's file. 48 adapter tests.
+
+## Fuzzing the watcher, and a crash it found (2026-08-21)
+
+Same treatment as the hook, and this time it found a live bug rather than confirming
+hardening. The watcher is a long-lived LaunchAgent reading files written by three other
+programs, so its contract is "a bad transcript yields no observation, never an
+exception" — a raise out of `observe()` kills the process, and although launchd restarts
+it, every session's state goes stale in the meantime, silently.
+
+32 hostile transcripts x 2 harnesses. **Four crashed it:** a line containing `null`, and
+a line containing a bare JSON array, in both the Amplifier and Codex harnesses. Both
+parse as valid JSON and then explode at the first `.get()`:
+
+```
+AttributeError: 'NoneType' object has no attribute 'get'
+AttributeError: 'list' object has no attribute 'get'
+```
+
+`jsonl()` now yields only JSON OBJECTS, skipping anything else the way it already
+skipped a torn last line. That is the same lesson as M-ADP-8 from the earlier QA round
+(a present-but-corrupt registry frame must not be treated as a valid one), applied one
+layer up.
+
+All 32 now survive. Kept as two permanent tests: no transcript can crash a harness, and
+`jsonl` skips non-object records. 50 adapter tests.

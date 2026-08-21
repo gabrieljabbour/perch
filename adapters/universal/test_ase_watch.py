@@ -413,3 +413,77 @@ class AmplifierWaitingLineTests(unittest.TestCase):
         # Directly exercise the branch, independent of which events map to needs_input.
         self.assertTrue(watcher.meaningful_summary("Port the rail to the top edge"))
         self.assertFalse(watcher.meaningful_summary("working"))
+
+
+class MalformedTranscriptTests(unittest.TestCase):
+    """A bad transcript must yield no observation, never an exception.
+
+    The watcher is a long-lived LaunchAgent reading files written by three other
+    programs. A raise out of observe() kills it, and although launchd restarts it, every
+    session's state goes stale in the meantime — silently. Found by fuzzing: a line
+    containing `null` or a bare array parses fine and then explodes at the first .get().
+    """
+
+    def setUp(self):
+        self.temp = tempfile.TemporaryDirectory()
+
+    def tearDown(self):
+        self.temp.cleanup()
+
+    def write(self, text):
+        path = os.path.join(self.temp.name, "t.jsonl")
+        with open(path, "w", errors="replace") as handle:
+            handle.write(text)
+        return path
+
+    def hostile(self):
+        nul = chr(0)
+        return {
+            "empty file": "",
+            "not jsonl": "hello\nworld\n",
+            "torn line": '{"event": "prompt:submit", "data": {"prompt": "x"',
+            "null records": "null\nnull\n",
+            "bare arrays": "[1,2,3]\n[]\n",
+            "wrong types": json.dumps({"event": 5, "data": "not a dict"}) + "\n",
+            "data null": json.dumps({"event": "prompt:submit", "data": None}) + "\n",
+            "nested nulls": json.dumps({"event": "tool:pre",
+                                        "data": {"tool_name": None, "tool_input": None}}) + "\n",
+            "questions not a list": json.dumps({"event": "tool:pre", "data": {
+                "tool_name": "question", "tool_call_id": "q",
+                "tool_input": {"questions": "?"}}}) + "\n",
+            "question not a dict": json.dumps({"event": "tool:pre", "data": {
+                "tool_name": "question", "tool_call_id": "q",
+                "tool_input": {"questions": [7]}}}) + "\n",
+            "huge line": json.dumps({"event": "prompt:submit",
+                                     "data": {"prompt": "x" * 400_000}}) + "\n",
+            "nul bytes": json.dumps({"event": "prompt:submit",
+                                     "data": {"prompt": "a" + nul + "b"}}) + "\n",
+            "prompt not a string": json.dumps({"event": "prompt:submit",
+                                               "data": {"prompt": {"a": 1}}}) + "\n",
+            "codex payload garbage": json.dumps({"payload": "not a dict"}) + "\n",
+            "codex wrong types": json.dumps({"payload": {"type": 9, "message": ["a"]}}) + "\n",
+        }
+
+    def test_no_transcript_can_crash_a_harness(self):
+        failures = []
+        for name, text in self.hostile().items():
+            for label, factory in (("Amplifier", watcher.Amplifier),
+                                   ("Codex", watcher.Codex)):
+                path = self.write(text)
+                harness = factory()
+                if hasattr(harness, "_head_cache"):
+                    harness._head_cache[path] = ("fuzz-session", "/tmp/project")
+                try:
+                    observation = harness.observe(path)
+                except Exception as error:
+                    failures.append((name, label, repr(error)))
+                    continue
+                if observation is not None and not isinstance(observation, watcher.Obs):
+                    failures.append((name, label, "returned %r" % type(observation)))
+        self.assertEqual(failures, [],
+                         "a raise here kills the watcher and every session goes stale")
+
+    def test_non_object_records_are_skipped_not_yielded(self):
+        records = list(watcher.jsonl(['null', '[1,2]', '"a string"', '42',
+                                      '{"event": "prompt:submit"}']))
+        self.assertEqual(records, [{"event": "prompt:submit"}])
