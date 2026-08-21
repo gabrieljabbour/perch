@@ -67,6 +67,23 @@ edge-awareness.
   sampling profiler: polls and the transcript scan were running with the screen off, and
   `allRecords` was rebuilding 275 records several times a second (QA "Idle cost").
 
+## Late additions (04:20-04:40)
+
+- **The waiting line** now names the user's own request: the emitter carries a `task`
+  field forward, so an amber cube reads "Needs input for: Add the placement picker"
+  instead of "Needs input for: Running TaskCreate" (QA "The line you read...").
+- **Hook fuzzing** — 48 hostile payloads, all survived exit 0 with empty stderr; the
+  path-traversal session id sanitises rather than escapes (QA "Fuzzing the hook").
+- **A bug in my own summaries, caught in production**: "Running .agen…" for a python
+  one-liner, because path-shortening ran basename on the whole command. Scoped to
+  path-bearing keys (QA "Running .agen…").
+- **The focus state is in the probe** (`focusedSlotID`, `focusedTTY`, `focusOutcome`) so
+  the marker can be asserted, not only photographed.
+
+Note for whoever reads this next: the morning watcher is a RUNNING process, so editing
+`/tmp/perch-qa/morning/watch.py` does not change what it will do — it loaded its source
+at start. It was restarted at 04:36 with the current version (sha bb3ad36f781b).
+
 ## What is still owed, and it all needs an unlocked screen
 
 `/tmp/perch-qa/morning/watch.py` is running and fires on unlock. It will:
