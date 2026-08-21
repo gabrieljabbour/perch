@@ -105,6 +105,35 @@ tools/perch-dev uninstall   # remove hooks, the watcher, and the app agent
   closed conversations can be resumed from the library when their local
   transcript still exists. A genuine approval or question also gets Snooze and
   Dismiss controls.
+- The conversation whose terminal is **frontmost** carries a small bar on the
+  inboard side of its cube — "you are here". It appears for Apple Terminal and
+  iTerm2 (and follows the focused pane inside tmux), reuses the Automation
+  permission **Open Session** already needs, and never prompts for one. No bar
+  means Perch cannot tell, which is not the same as "no session".
+
+## Settings
+
+Right-click the rail (any non-cube area). Perch has no Dock icon and no menu bar
+item, so that menu is the way in.
+
+- **Where Perch lives** — right, left, top or bottom edge. The edge your Dock is
+  on is shown but disabled: both would reveal on the same gesture and fight for
+  the same strip of screen. On a Mac with a notch, the top placement merges with
+  it — the pill is notch-width and reaches the physical top of the display, so it
+  reads as the notch expanding.
+- **Show the eyes** — off also shortens the rail by that row, and stops the work
+  behind it rather than just hiding the face.
+- **Appearance** — solid (near-black) or glass (translucent, frosted).
+- **Hide until I reach for it** — Perch stays invisible until your cursor reaches
+  its edge; it reveals at once and expands after a short dwell. A session waiting
+  on you overrides this and shows anyway.
+- **Quit Perch** — also on the rail menu. It unloads the LaunchAgent first,
+  because otherwise `KeepAlive` restarts the app within a second; Perch then
+  stays closed until `tools/perch-dev run`.
+
+When the rail is short (the top and bottom edges, or a big fleet), the cubes that
+fit are shown and the rest become a `+N` pip that opens the roster. Nothing is
+dropped — **See all sessions** lists everything.
 
 ## Architecture
 
@@ -141,5 +170,11 @@ local CLI transcripts ───────────────────�
 - Saved native Codex threads open exactly; Claude Desktop Cowork sessions can be
   found and the app opened, but Claude exposes no exact per-session route.
 - The app is not signed or notarized yet; it runs as a SwiftPM executable
-  managed by a user LaunchAgent, with no Dock icon or in-app Quit menu — use
-  `tools/perch-dev uninstall` to stop it.
+  managed by a user LaunchAgent, with no Dock icon. **Quit Perch** (Settings or
+  the rail menu) stops it until you start it again from the terminal; use
+  `tools/perch-dev uninstall` to remove it entirely.
+- The focused-session bar covers Apple Terminal, iTerm2 and tmux panes. Ghostty
+  and VS Code expose no per-pane tty, so sessions in those terminals get no bar.
+- Idle cost is roughly 2% of one core with the display asleep — the polling, the
+  face and the transcript scan all pause with the screen. Most of what remains is
+  the cost of keeping a window alive at all.
