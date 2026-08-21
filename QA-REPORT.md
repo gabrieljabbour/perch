@@ -1400,3 +1400,24 @@ what it returns. Nine tests pin the behaviour the owner will actually feel:
   every tick.
 
 126/126 Swift tests.
+
+## A sweep, and the bug it found immediately (2026-08-21)
+
+Written as a throwaway self-review of the night's geometry — every edge x every surface
+x eyes on/off x fleet sizes 0/1/3/12/40 x notch/no-notch x four displays, asserting only
+universal truths: the island stays on the display, the panel contains it, nothing is
+degenerate or NaN, no cube is silently lost.
+
+It found a real bug in the first run, 126 instances of one mistake: **on the top edge the
+panel was clamped to the VISIBLE frame while the island legitimately starts above it**, in
+the menu bar row, because that is what notch fusion required. With a large fleet or a tall
+card the window came out up to 25pt shorter than its own content, so it clipped the bottom
+of the island — the same class of bug as the original See All clipping, reintroduced by the
+notch work and caught the same night.
+
+Every scenario-shaped test missed it because each one picks plausible inputs; the sweep
+picks all of them. So it is now a permanent test (`GeometryCombinationSweep`, ~60ms)
+rather than a throwaway.
+
+127/127 Swift tests. `perch-check` could not run again — the display is asleep, so the
+morning watcher carries it.

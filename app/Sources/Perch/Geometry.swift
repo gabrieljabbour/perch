@@ -532,7 +532,14 @@ struct IslandLayout: Equatable {
             // symmetrically from its centre.
             let island = expandedRect
             let panelW = min(island.width + slackAlongDepth * 2, visible.width)
-            let panelH = min(island.height + slackAhead + slackBehind, visible.height)
+            // The span the panel may occupy is measured from ITS OWN weld line, and the
+            // top edge's weld line is the display's physical top — above `visible`.
+            // Clamping to `visible.height` made the panel up to 25pt shorter than the
+            // island it contains (a 40-cube fleet or a tall card on the top edge), so
+            // the window clipped the bottom of its own content. Found by a sweep over
+            // every edge x surface x fleet combination, not by a scenario.
+            let span = edge == .top ? full.maxY - visible.minY : visible.height
+            let panelH = min(island.height + slackAhead + slackBehind, span)
             let x = min(max(island.midX - panelW / 2, visible.minX), visible.maxX - panelW)
             let y = edge == .top ? full.maxY - panelH : visible.minY
             return CGRect(x: x, y: y, width: panelW, height: panelH)
