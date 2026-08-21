@@ -36,13 +36,25 @@ struct SettingsView: View {
             .padding(.top, 10)
 
             Spacer(minLength: 0)
+            // Quit sits apart from Done, above it and quieter, because they are not
+            // the same kind of action and a mis-click costs the user the whole app.
+            VStack(alignment: .leading, spacing: 4) {
+                Button(SettingsCopy.quit) { Quit.perform() }
+                    .buttonStyle(UnifiedSecondaryButtonStyle())
+                Text(SettingsCopy.quitDetail)
+                    .font(.system(size: 10))
+                    .foregroundStyle(Color.white.opacity(0.45))
+                    .fixedSize(horizontal: false, vertical: true)
+            }
+            .padding(.top, 14)
+
             HStack(spacing: 8) {
                 Button(SettingsCopy.tour, action: onShowTour)
                     .buttonStyle(UnifiedSecondaryButtonStyle())
                 Button(SettingsCopy.done, action: onDismiss)
                     .buttonStyle(UnifiedPrimaryButtonStyle())
             }
-            .padding(.top, 12)
+            .padding(.top, 10)
         }
         .frame(maxWidth: .infinity, alignment: .leading)
         .padding(.horizontal, 4)
@@ -199,6 +211,13 @@ enum SettingsCopy {
     static let hideTitle = "Hide until I reach for it"
     static let hideDetail = "Perch stays invisible until your cursor reaches the screen "
         + "edge, then slides out. Waiting cubes still appear."
+
+    static let quit = "Quit Perch"
+    /// Says the consequence, because it is not the one people expect: the LaunchAgent
+    /// would otherwise restart the app immediately, so quitting unloads it, and Perch
+    /// is not packaged yet — there is no icon to click to bring it back.
+    static let quitDetail = "Stops Perch until you start it again from the terminal "
+        + "(tools/perch-dev run). It will not come back on its own."
 
     static let tour = "How Perch works"
     static let done = "Done"

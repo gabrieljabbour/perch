@@ -171,3 +171,39 @@ final class SettingsTests: XCTestCase {
                        ["Solid", "Glass"])
     }
 }
+
+/// Quitting, which is not just terminating.
+///
+/// The LaunchAgent has KeepAlive: true, so a plain `NSApp.terminate` gets the process
+/// restarted within a second — the reason "no Quit" sat open in the roadmap. Quit
+/// unloads the service first, and the UI says so, because the app is not packaged and
+/// there is no icon to bring it back.
+final class QuitTests: XCTestCase {
+    func testItTargetsThisUsersServiceNotAGlobalOne() {
+        XCTAssertEqual(Quit.serviceLabel, "com.perch.app")
+        XCTAssertEqual(Quit.serviceTarget, "gui/\(getuid())/com.perch.app",
+                       "a system-domain target would need root and would be wrong anyway")
+    }
+
+    @MainActor
+    func testTheCopySaysTheConsequence() {
+        // Not decoration: without it, the user quits and Perch never comes back, and
+        // nothing on screen ever told them why.
+        XCTAssertTrue(SettingsCopy.quitDetail.contains("perch-dev run"),
+                      "must name how to start it again")
+        XCTAssertTrue(SettingsCopy.quitDetail.lowercased().contains("not come back"),
+                      "must say it will not restart itself")
+    }
+
+    /// Quit is on the Settings surface, so the surface has to still fit after gaining
+    /// it — the one thing that could quietly break by adding a row.
+    @MainActor
+    func testSettingsStillFitsTheSmallestSupportedDisplayWithQuit() {
+        let needed = SurfaceMeasure.settingsIslandHeight()
+        let smallest = CGRect(x: 0, y: 74, width: 1470, height: 845)
+        let l = IslandLayout(visible: smallest, slotCount: 3, surface: .settings,
+                             contentHeight: needed)
+        XCTAssertFalse(l.isHeightLimitedByScreen,
+                       "Settings is \(needed)pt and the 13in Air has \(l.maxSurfaceHeight)pt")
+    }
+}

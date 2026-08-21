@@ -1317,3 +1317,31 @@ string from the rail). Installed and confirmed live: one Amplifier session's sum
 became the user's own words. The other two kept their previous line, correctly — the
 watcher's per-transcript cache only re-derives a summary when the session next shows
 activity, and both were already `done`.
+
+## Quit (2026-08-21)
+
+PROJECT.md §11 has carried "no Quit surface" as an open item: the app could only be
+stopped with `launchctl` or `pkill` from a terminal. It is now in Settings and on the
+rail's right-click menu.
+
+`NSApp.terminate` alone would not have worked — the LaunchAgent runs with
+`KeepAlive: true`, so the process comes back within a second. `Quit.perform` unloads
+`gui/<uid>/com.perch.app` first, then terminates, and ignores a launchctl failure on
+purpose: a Quit button that refuses to quit because launchctl said something odd is
+worse than one that leaves a service entry behind.
+
+The consequence is stated on screen rather than left to be discovered — "Stops Perch
+until you start it again from the terminal (tools/perch-dev run). It will not come back
+on its own." — because the app is not packaged yet and there is no icon to bring it
+back. A test asserts that sentence still names `perch-dev run`, so the copy cannot
+quietly drift away from the truth.
+
+Placed on the RAIL menu, not the per-cube menu: quitting is an app verb and a cube's
+menu is about that session. (My first attempt put it in the cube menu; the compiler
+caught it, since the two menus have different delegates.)
+
+Verified: 114/114 Swift tests (3 new, including one asserting the Settings surface
+still fits a 13" Air now that it has another row), 33/33 adapter tests.
+**`perch-check` could not run** — the display went to sleep entirely, and the suite
+needs a display to enumerate. Queued in `/tmp/perch-qa/morning/` along with the focus
+marker photographs.

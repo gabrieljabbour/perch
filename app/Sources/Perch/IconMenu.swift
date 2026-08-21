@@ -199,6 +199,17 @@ enum RailMenu {
         tour.target = delegate
         menu.addItem(tour)
 
+        // Quit belongs on the rail menu, not the per-cube menu: it is an APP verb, and
+        // a cube's menu is about that session. It also belongs here and not only in
+        // Settings, so someone who wants the app gone does not have to go a click
+        // deeper to find out how.
+        menu.addItem(.separator())
+        let quit = NSMenuItem(title: SettingsCopy.quit,
+                              action: #selector(Delegate.quitPerch), keyEquivalent: "")
+        quit.target = delegate
+        quit.toolTip = SettingsCopy.quitDetail
+        menu.addItem(quit)
+
         if Prefs.shared.hiddenFromRailCount > 0 {
             menu.addItem(.separator())
             let restore = NSMenuItem(
@@ -236,6 +247,10 @@ enum RailMenu {
                 try? await Task.sleep(nanoseconds: 150_000_000)
                 store?.islandPinned = false
             }
+        }
+
+        @objc func quitPerch() {
+            Quit.perform()
         }
 
         @objc func showSettings() {
