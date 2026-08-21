@@ -312,3 +312,47 @@ class SummaryExtractionTests(unittest.TestCase):
 
 if __name__ == "__main__":
     unittest.main()
+
+
+class ReplyVersusDescriptionTests(unittest.TestCase):
+    """A reply is not a description of the session.
+
+    Every "reply" string below is real: it was on the owner's rail on 2026-08-21,
+    summarising an Amplifier session that it did not describe.
+    """
+
+    def test_real_replies_from_the_owners_rail_are_recognised(self):
+        for text in [
+            "Nothing — after install it's already running. There's no app to double-click.",
+            "Not quite — it's split. Here's the honest breakdown:",
+            "Fixed — that was my fault. In the recent dead-CSS cleanup...",
+            "Yes — everything for this batch is done and waiting on you.",
+            "Done! Let me know if you need anything else.",
+            "Correct, that is the one that clips.",
+            "Got it.",
+        ]:
+            self.assertTrue(watcher.sounds_like_a_reply(text), text)
+
+    def test_descriptions_of_work_are_not_replies(self):
+        for text in [
+            "Fixed live status tracking.",
+            "Fixed the notch weld so the pill reaches the physical top",
+            "Done reviewing the placement refactor",
+            "Nothing works after the rename, investigating",
+            "Rewriting the greeting as three typed pages",
+            "Running swift test --package-path app",
+        ]:
+            self.assertFalse(watcher.sounds_like_a_reply(text), text)
+
+    def test_the_task_replaces_a_reply_but_never_a_description(self):
+        task = "Add the placement picker to settings"
+        self.assertEqual(
+            watcher.prefer_task_over_reply("Done! Let me know if you need anything.", task),
+            task)
+        self.assertEqual(
+            watcher.prefer_task_over_reply("Fixed live status tracking.", task),
+            "Fixed live status tracking.")
+        # With no task to fall back on, even a reply is better than nothing.
+        self.assertEqual(watcher.prefer_task_over_reply("Got it.", ""), "Got it.")
+        # A generic task is not an improvement over anything.
+        self.assertEqual(watcher.prefer_task_over_reply("Got it.", "working"), "Got it.")

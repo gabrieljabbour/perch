@@ -1290,3 +1290,30 @@ Verified: 111/111 Swift tests, 176/176 checks (28s, 0 failed, 8 skipped for the 
 screen). **Not yet photographed on a horizontal edge** — the console locked before I
 could, and a marker is exactly the kind of 3pt detail that needs an eye. Queued in
 `/tmp/perch-qa/morning/` to run on unlock.
+
+## Codex and Amplifier summaries: the task, not the answer (2026-08-21)
+
+The Claude emitter learned this earlier tonight; the universal watcher now knows it
+too. Evidence, from the owner's live rail — three Amplifier sessions in a row, each
+summarised by an answer to a question the user can no longer see:
+
+```
+Nothing — after install it's already running. There's no app to double-click an…
+Not quite — it's split. Here's the honest breakdown: I can still do (agent-side…
+Fixed — that was my fault. In the recent dead-CSS cleanup, the rule that *hides…
+```
+
+None of those says which piece of work the session is. The user's own last request
+does, so a short conversational opener now yields to it.
+
+**The rule is narrow on purpose, and a test caught me widening it too far.** The tell
+is the PUNCTUATION after the opener, never a following space: "Fixed — that was my
+fault" is a reply, "Fixed live status tracking" is a description of the work. My first
+cut treated a following space as evidence and discarded a good summary — an existing
+watcher test failed on exactly that string, which is the only reason it did not ship.
+
+Verified: 33 adapter tests (3 new, both directions — every "reply" case is a real
+string from the rail). Installed and confirmed live: one Amplifier session's summary
+became the user's own words. The other two kept their previous line, correctly — the
+watcher's per-transcript cache only re-derives a summary when the session next shows
+activity, and both were already `done`.

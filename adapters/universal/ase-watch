@@ -120,6 +120,62 @@ def meaningful_summary(text):
             and "what can i help you with" not in normalized)
 
 
+# A reply is not a description of the session.
+#
+# Evidence, from the owner's live rail on 2026-08-21 — three Amplifier sessions in a
+# row, each summarised by the agent's answer to a question rather than by what the
+# session was doing:
+#
+#   "Nothing — after install it's already running. There's no app to double-click an…"
+#   "Not quite — it's split. Here's the honest breakdown: I can still do (agent-side…"
+#   "Fixed — that was my fault. In the recent dead-CSS cleanup, the rule that *hides…"
+#
+# Each of those answers a question the user can no longer see, and none of them says
+# which piece of work this is. The user's own last request does. Only SHORT openers
+# count: a substantive final message is often the best summary there is, so this is
+# deliberately narrow.
+CONVERSATIONAL_OPENERS = (
+    "nothing", "not quite", "fixed", "done", "yes", "yep", "no", "nope", "right",
+    "correct", "exactly", "sure", "of course", "sorry", "good catch", "great",
+    "perfect", "ah", "oh", "hmm", "agreed", "understood", "got it", "all set",
+    "that's", "thats", "it's", "its", "you're", "youre", "i see", "i think",
+)
+
+
+def sounds_like_a_reply(text):
+    """True when a line opens like an answer to something the user asked."""
+    normalized = oneline(text).lower().lstrip("*_`\"'(")
+    if not normalized:
+        return False
+    for opener in CONVERSATIONAL_OPENERS:
+        if normalized == opener:
+            return True
+        if not normalized.startswith(opener):
+            continue
+        rest = normalized[len(opener):]
+        # The tell is the PUNCTUATION after the opener, never a plain space.
+        # "Fixed live status tracking" is a description of the work; "Fixed — that was
+        # my fault" is an answer to something. An earlier cut treated a following space
+        # as evidence and threw away a perfectly good summary — caught by an existing
+        # test, which is the only reason it did not ship.
+        if rest[:1] in (",", ".", "!", "?", ":", ";", "\u2014"):
+            return True
+        if rest[:1] == "-" and rest[1:2] in ("", " "):
+            return True
+        if rest.lstrip()[:1] in ("\u2014",) and rest[:1] == " ":
+            return True
+        if rest[:2] == " -" and rest[2:3] in ("", " "):
+            return True
+    return False
+
+
+def prefer_task_over_reply(summary, task):
+    """The task when the summary is just an answer; otherwise the summary."""
+    if task and meaningful_summary(task) and sounds_like_a_reply(summary):
+        return task
+    return summary
+
+
 def delegated_task(tool_input):
     """Extract a bounded task phrase from a delegate instruction, not its payload."""
     instruction = str(tool_input.get("instruction") or "").strip()
@@ -538,7 +594,8 @@ class Amplifier(Harness):
         elif state == "needs_input":
             summary = activity or task or "needs your input"
         elif state in ("idle", "done"):
-            summary = response or task or "turn complete, awaiting input"
+            summary = prefer_task_over_reply(response, task) or task \
+                or "turn complete, awaiting input"
         elif state == "ended":
             summary = task or response or "session ended"
         else:
@@ -728,7 +785,9 @@ class Codex(Harness):
             if ptype == "task_started":
                 summary = task or summary or "working"
             elif ptype == "task_complete":
-                summary = oneline(p.get("last_agent_message")) or answer or task or "turn complete, awaiting input"
+                summary = prefer_task_over_reply(
+                    oneline(p.get("last_agent_message")), task) \
+                    or answer or task or "turn complete, awaiting input"
             elif ptype == "turn_aborted":
                 summary = oneline("turn aborted (%s)" % (p.get("reason") or "interrupted"))
             elif mapped == "needs_input":
@@ -741,8 +800,10 @@ class Codex(Harness):
             state, summary = "spawned", task or answer or "session started"
         elif state == "working":
             summary = task or summary or answer or "working"
-        elif state in ("idle", "done") and not meaningful_summary(summary):
-            summary = answer or task or summary
+        elif state in ("idle", "done"):
+            if not meaningful_summary(summary):
+                summary = answer or task or summary
+            summary = prefer_task_over_reply(summary, task)
         priority = "high" if state == "needs_input" else "low"
         if state == "needs_input" and pending_input:
             attention_kind = pending_input[next(reversed(pending_input))][0]
