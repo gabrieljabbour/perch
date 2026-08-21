@@ -1491,3 +1491,30 @@ that will notice if it ever stops.
 Kept as three permanent adapter tests: no payload can make the hook fail, a session id
 can never escape the registry directory, and filenames stay printable. 36 adapter tests
 total.
+
+## The line you read when a cube turns amber (2026-08-21)
+
+Three real examples from the owner's rail, each a session actively waiting on them:
+
+```
+Needs input for: Running TaskCreate
+Needs input for: Yes — everything for this batch is done and waiting on you. | …
+Claude needs your permission
+```
+
+The first names a tool call. The second answers a question the user can no longer see.
+None of them says why the cube is amber. The cause: the registry only ever carried
+`summary`, so "what is this session FOR" had to be inferred from whatever the previous
+event happened to say — a tool activity, or the model's last chatty line.
+
+The emitter now carries the user's own request forward in an additive `task` field (set
+on a prompt, carried otherwise; consumers ignore keys they do not know). The waiting
+line prefers it, so an amber cube reads **"Needs input for: Add the placement picker to
+settings"** — the sentence the user typed. It falls back to the previous summary only
+when there is no request to name, and an explicit approval still wins outright, because
+"Approve Bash: git push" already says exactly what is being asked.
+
+Six tests, each from the failure it prevents: the request beats the last tool call, it
+survives many intervening events, a new request replaces the old one, harness wrapper
+text never becomes the remembered request, an explicit permission prompt is not
+displaced, and a sign-off falls back to the request. 42 adapter tests, 127 Swift tests.

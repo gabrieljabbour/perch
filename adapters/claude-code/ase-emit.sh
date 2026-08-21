@@ -125,12 +125,19 @@ project = os.path.basename(cwd.rstrip("/")) if cwd else ""
 
 previous_summary = ""
 previous_event = ""
+previous_task = ""
 try:
     with open(os.path.join(sessions_dir, session + ".json"), errors="replace") as f:
         previous = json.load(f)
     if previous.get("agent") == "claude-code":
         previous_summary = oneline(previous.get("summary"))
         previous_event = s(previous.get("event"))
+        # The user's own last request, carried forward across events. The registry
+        # only ever held `summary`, so "what is this session FOR" had to be guessed
+        # from whatever the previous event happened to say — which is why the rail
+        # read "Needs input for: Running TaskCreate" while a session waited on the
+        # user. Consumers ignore unknown keys, so this is additive.
+        previous_task = oneline(previous.get("task"))
 except Exception:
     pass
 
@@ -226,8 +233,12 @@ elif hook_event in ("Notification", "PermissionRequest"):
         tool_input = payload.get("tool_input") if isinstance(payload.get("tool_input"), dict) else {}
         detail = oneline(tool_input.get("command") or tool_input.get("file_path") or "")
         summary = oneline("Approve %s%s" % (tool or "tool use", (": " + detail) if detail else ""))
-    if not meaningful(summary) and meaningful(previous_summary):
-        summary = oneline("Needs input for: " + previous_summary)
+    # Prefer the user's REQUEST over the last thing that happened. "Needs input for:
+    # Running TaskCreate" tells you nothing about why a cube is amber; the sentence you
+    # typed does. Falls back to the previous summary only when there is no task.
+    context = previous_task if meaningful(previous_task) else previous_summary
+    if not meaningful(summary) and meaningful(context):
+        summary = oneline("Needs input for: " + context)
 elif hook_event == "SessionStart":
     summary = "session started"
 elif hook_event == "Stop":
@@ -236,8 +247,10 @@ elif hook_event == "Stop":
     # user's own last request describes the session far better than "Done! Let me know
     # if you need anything else."
     if re.match(r"(?i)^(done|all set|fixed|sure|of course|great|perfect|thanks)\b",
-                summary or "") and len(summary) < 80 and meaningful(previous_summary):
-        summary = previous_summary
+                summary or "") and len(summary) < 80:
+        fallback = previous_task if meaningful(previous_task) else previous_summary
+        if meaningful(fallback):
+            summary = fallback
     if not meaningful(summary) and previous_event in ("spawned", "working"):
         summary = previous_summary if meaningful(previous_summary) else "turn complete, awaiting input"
     elif not meaningful(summary):
@@ -269,6 +282,11 @@ event = {
     "ts": now,
     "event": ase_event,
     "summary": summary,
+    # Additive field, ignored by consumers that do not know it. Set when the user
+    # speaks, carried forward otherwise, so every later event can still answer
+    # "what did they ask for".
+    "task": (strip_scaffolding(payload.get("prompt", ""))
+             if hook_event == "UserPromptSubmit" else previous_task),
     "artifact": None,
     "attention": {"priority": priority, "expires": None},
 }
