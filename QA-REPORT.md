@@ -1651,3 +1651,35 @@ everything returned is well-formed: no empty ids, no NUL bytes in ids or titles,
 title and summary lengths.
 
 A confirmation rather than a bug find — but a real one this time. 132 Swift tests.
+
+## Fuzzing the preference store (2026-08-21)
+
+`Prefs` is read at launch, before anything is on screen, and the file is hand-edited
+(the owner's own alias bug was fixed that way), synced by iCloud, and written during
+crashes. A trap here means Perch does not start, with the least visible cause of any
+failure it has.
+
+16 hostile stores: empty, whitespace, non-JSON, truncated mid-object, a bare array,
+`null`, a bare number, wrong types for every field at once, null for every field,
+unknown enum values, NUL bytes in an alias, a 300KB alias, deep nesting, duplicate keys,
+a future `v: 99`, invalid UTF-8 bytes — plus a DIRECTORY where the file should be, which
+is what an iCloud sync conflict leaves behind.
+
+Nothing traps, and an unreadable store loads as the DEFAULTS rather than Swift's zero
+values — which matters more than it sounds: zero values would silently turn the face off
+and hide the rail.
+
+**One real gap found and fixed.** Enums decoded directly, so `appearance: "hologram"`
+threw and took the WHOLE file with it — `showEyes: false` and `hideUntilHover: true`
+were both lost. A future version's placement value, or a hand-edited typo, would have
+silently reverted every other preference the user had set. Both enums now decode via
+their raw string, so an unknown value costs one setting instead of all of them.
+
+**One test of mine was wrong and the code was right.** I asserted that any existing file
+means "greeting already seen"; `Prefs.load` documents the opposite for an UNREADABLE
+file ("fail open, treat as fresh"), which is defensible — a stray empty file must not rob
+a genuinely new user of the tour, and the cost of the other reading is only seeing it
+twice. The test now pins the documented behaviour, so it stays a decision rather than an
+accident.
+
+137 Swift tests.

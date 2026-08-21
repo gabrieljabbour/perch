@@ -77,9 +77,17 @@ final class Prefs: ObservableObject {
             hasSeenWelcome = try c.decodeIfPresent(Bool.self, forKey: .hasSeenWelcome) ?? false
             // Absent (any pre-v5 file) means "the way it was", not "off".
             showEyes = try c.decodeIfPresent(Bool.self, forKey: .showEyes) ?? true
-            appearance = try c.decodeIfPresent(Appearance.self, forKey: .appearance) ?? .solid
             hideUntilHover = try c.decodeIfPresent(Bool.self, forKey: .hideUntilHover) ?? false
-            placement = try c.decodeIfPresent(IslandEdge.self, forKey: .placement) ?? .right
+            // Enums decode via their RAW STRING, not via the enum, so a value this
+            // build does not know costs one setting instead of the whole file.
+            // Decoding `Appearance` directly threw on "hologram" and took `showEyes`
+            // and `hideUntilHover` down with it — a future version's placement, or a
+            // hand-edited typo, would silently revert every other preference the user
+            // had set. Found by fuzzing the store.
+            let appearanceRaw = try c.decodeIfPresent(String.self, forKey: .appearance)
+            appearance = appearanceRaw.flatMap(Appearance.init(rawValue:)) ?? .solid
+            let placementRaw = try c.decodeIfPresent(String.self, forKey: .placement)
+            placement = placementRaw.flatMap(IslandEdge.init(rawValue:)) ?? .right
         }
     }
 
