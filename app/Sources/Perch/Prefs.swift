@@ -1,3 +1,4 @@
+import AppKit
 import Foundation
 import SwiftUI
 
@@ -52,12 +53,14 @@ final class Prefs: ObservableObject {
         /// removes the eye row from the collapsed rail's height.
         var showEyes: Bool = true
         var appearance: Appearance = .solid
+        /// Which screen edge the island lives on. Right is where it has always been.
+        var placement: IslandEdge = .right
         /// Hide the island entirely until the cursor reaches the screen edge.
         var hideUntilHover: Bool = false
 
         private enum CodingKeys: String, CodingKey {
             case v, icons, aliases, pinnedSessionIDs, hiddenRailSessions, hasSeenWelcome
-            case showEyes, appearance, hideUntilHover
+            case showEyes, appearance, hideUntilHover, placement
         }
 
         init() {}
@@ -76,6 +79,7 @@ final class Prefs: ObservableObject {
             showEyes = try c.decodeIfPresent(Bool.self, forKey: .showEyes) ?? true
             appearance = try c.decodeIfPresent(Appearance.self, forKey: .appearance) ?? .solid
             hideUntilHover = try c.decodeIfPresent(Bool.self, forKey: .hideUntilHover) ?? false
+            placement = try c.decodeIfPresent(IslandEdge.self, forKey: .placement) ?? .right
         }
     }
 
@@ -237,6 +241,20 @@ final class Prefs: ObservableObject {
         guard store.appearance != appearance else { return }
         store.appearance = appearance
         save()
+    }
+
+    var placement: IslandEdge { store.placement }
+
+    /// Refuses an edge the Dock owns rather than storing a placement that cannot
+    /// work — the picker disables it too, but a hand-edited prefs file must not be
+    /// able to put the island under the Dock either.
+    @discardableResult
+    func setPlacement(_ edge: IslandEdge) -> Bool {
+        guard DockPresence.isAvailable(edge, screen: NSScreen.main) else { return false }
+        guard store.placement != edge else { return true }
+        store.placement = edge
+        save()
+        return true
     }
 
     func setHideUntilHover(_ on: Bool) {

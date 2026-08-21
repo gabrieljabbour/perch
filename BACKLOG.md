@@ -222,7 +222,7 @@ view, and the strip's `eyeH + eyeGap` must leave the collapsed height when the e
 are off (it is in `IslandMetrics.collapsedHeight`, so it is a geometry change with a
 regression check).
 
-## 3. Placement: top, bottom, right — never the Dock's edge
+## 3. Placement: top, bottom, right — never the Dock's edge — LANDED 2026-08-20 (see QA-REPORT SECTION 14; eyeball pass on top/bottom still queued)
 
 - Read the Dock's screen edge from the system (`com.apple.dock` `orientation`, plus
   `visibleFrame` vs `frame` inference as the honest cross-check) and DISABLE that

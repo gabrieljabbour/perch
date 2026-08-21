@@ -793,3 +793,87 @@ Two rounds, both by agents, verified on the live rail here:
 
 Still owed on the mark: how it looks at 0.5/0.58 opacity (ended and stale-working
 tiles) and beside the pinned frame live.
+
+---
+
+# SECTION 14 — Placement: four edges, minus the Dock's (2026-08-20)
+
+Owner asked for top/bottom/left placement, the top one merging with the notch, an
+overflow affordance where the edge is short, and a hard rule that Perch may never sit
+on the Dock's edge.
+
+## What the refactor actually was
+
+`IslandLayout` was right-edge-and-downward *by construction* — `visible.maxX - w` and
+`top - h` were written directly into every rect, and "grows downward" was assumed by
+`surfaceTop`, `panelFrame` and `hoverZone` alike. Placement is now a value
+(`IslandEdge`) and the arithmetic is expressed as **extent** (along the edge) and
+**depth** (out from it), which is the vocabulary in which left and right are one rule
+with a mirrored sign.
+
+- Vertical edges: unchanged behaviour, unchanged golden values. All 80 pre-existing
+  tests passed with no edits, which was the gate for believing the transposition.
+- Horizontal edges: cubes run along the edge, the surface hangs off it, and the anchor
+  is the CENTRE so the island grows symmetrically. A notch that grew out of one end
+  would read as a bar sliding.
+- The silhouette is authored once for the right edge and transformed by an affine map
+  per edge. Every curve in `IslandShape` is a scar; a second hand-written path would
+  drift the first time either was touched, invisibly, until someone switched edge.
+
+## The Dock rule
+
+`DockPresence` blocks the Dock's edge, from two signals: `com.apple.dock orientation`
+(the only one that works when the Dock auto-hides — and an auto-hidden Dock still
+takes the edge the instant the cursor arrives, so "hidden" must not read as "free")
+cross-checked against the `frame` vs `visibleFrame` insets. Disagreement resolves to
+blocked: guessing toward "blocked" costs a placement, guessing toward "free" costs a
+broken app. The picker shows the blocked edge greyed WITH the reason, because silently
+dropping it looks like a bug in Perch rather than a consequence of the Dock's position.
+`Prefs.setPlacement` refuses it too (a hand-edited file must not bypass it), and
+`RailWindow.resolvedEdge` falls back silently if the Dock moves onto Perch's edge later.
+
+On this machine the Dock is on the left, so **left is genuinely unavailable** — the
+first live test of the left placement correctly came back welded to the right edge.
+That is also why `PERCH_FORCE_EDGE` exists: verification only, documented as such, or
+the left edge could never be photographed here at all.
+
+## Cube overflow
+
+`visibleCubeCount` / `hiddenCubeCount`, with a `+N` pip that opens the roster. The
+horizontal cap is `min(420pt, screen width - margins)`; the vertical cap is the screen
+height less margins, which retires the long-standing "collapsed rail clips past ~35
+cubes" backlog item as a side effect. Nothing is ever dropped: the expanded overview
+lists hidden sessions.
+
+## Scoped invariant, stated rather than broken
+
+Rows-aligned-to-cubes at the same 30pt pitch is a VERTICAL-edge promise and cannot be
+otherwise — a row of cubes and a column of rows share no axis. On horizontal edges the
+order and the hover cross-highlight survive; the pitch alignment does not. Recorded in
+PROJECT.md as invariant 10 so nobody "fixes" it by rotating the roster.
+
+## Verification status — HONEST SPLIT
+
+**Green, analytic (90/90 Swift tests, 10 new in `PlacementTests`):** welded to the
+correct edge for 4 edges x 4 screens x 21 fleet sizes x both states; nothing leaves the
+visible frame for 6 surface/content combinations; the panel contains its island; the
+hover trigger is monotonic on every edge; vertical edges never move their top edge on
+hover while horizontal ones stay centred and grow; overflow accounts for every cube and
+never outgrows its edge; the notch centres the pill and can never push the island off
+either end; the Dock's edge is refused by both the policy and the prefs store.
+
+**Live, seen with my own eyes:** the top and bottom edges booted, welded, and expanded
+correctly (top: 126x36 pill at the top edge growing to 312x314 downward; bottom: the
+mirror of it), and the left placement correctly refused in favour of the right.
+
+**NOT yet seen — the console locked mid-run.** The eyeball pass on all four edges
+(collapsed + expanded), the crowded-top-edge overflow pip, and `perch-check`'s new
+`edge-*` scenarios are queued on an unlock watcher
+(`/tmp/perch-qa/placement/watch.py`, results in `/tmp/perch-qa/placement/`). The
+analytic layer is green and the shapes were checked live, but the notch merge in
+particular is a "does it FEEL like the notch" judgement that only a human looking at it
+can settle. Flagged rather than claimed.
+
+Also fixed while in here: the roster reserved 44pt of width for the cube strip on
+every edge, which on a horizontal edge shoved the rows to one side with dead space
+against the far wall — the gutter now follows the strip.

@@ -73,6 +73,19 @@ enum IslandMetrics {
         islandHeight * 0.10 + 8                          // the 1.08 stretch, downward
     }
 
+    /// The collapsed strip's thickness out from the edge — the same 36pt in every
+    /// placement, so a cube is the same size wherever Perch lives.
+    static var railThickness: CGFloat { collapsedWidth }
+
+    /// The longest the collapsed cube strip may be on a HORIZONTAL edge.
+    ///
+    /// A vertical edge can hold ~30 cubes down the side of a laptop screen; the top
+    /// edge cannot, and a strip that grew across the whole menu bar would stop
+    /// reading as "the notch got bigger" and start reading as a second menu bar.
+    /// Cubes past this become a "+N" pip; the expanded overview still lists every
+    /// one of them.
+    static let maxRailExtentHorizontal: CGFloat = 420
+
     /// How far the panel is kept off the bottom of the screen.
     static let bottomMargin: CGFloat = 8
     /// Margin added around the hover trigger for edge wobble.
@@ -102,6 +115,47 @@ enum IslandMetrics {
         _ = signalCount // Kept in the API so existing probes retain their schema.
         let unified = min(unifiedCap, 152 + CGFloat(min(n, 6)) * 42)
         return max(unified, collapsed + minGrow)
+    }
+}
+
+/// Which screen edge Perch is welded to.
+///
+/// The layout was right-edge-and-downward *by construction* until 2026-08-20 —
+/// `visible.maxX - w` and `top - h` were written directly into every rect. Making
+/// placement a value means the arithmetic is still one pure function of a screen and
+/// a fleet, just with one more input, and every edge is asserted by the same
+/// headless tests instead of only the one the developer happens to use.
+///
+/// Two families, not four cases: a VERTICAL edge stacks cubes along y and protrudes
+/// along x; a HORIZONTAL edge transposes that. Almost everything below is written in
+/// terms of `extent` (along the edge) and `depth` (out from it), because that is the
+/// vocabulary in which left and right are the same rule with a mirrored sign.
+enum IslandEdge: String, Codable, CaseIterable, Sendable {
+    case right, left, top, bottom
+
+    /// Cubes stack along the screen's y axis; the island protrudes along x.
+    var isVertical: Bool { self == .right || self == .left }
+    var isHorizontal: Bool { !isVertical }
+
+    /// The edge a Dock on this side would occupy. Perch refuses to share an edge
+    /// with the Dock — two things fighting for the same strip of screen is a worse
+    /// outcome than not offering the placement.
+    var dockOrientation: String {
+        switch self {
+        case .right: return "right"
+        case .left: return "left"
+        case .top: return "top"        // macOS has no top Dock; kept for totality
+        case .bottom: return "bottom"
+        }
+    }
+
+    var label: String {
+        switch self {
+        case .right: return "Right"
+        case .left: return "Left"
+        case .top: return "Top"
+        case .bottom: return "Bottom"
+        }
     }
 }
 
@@ -137,6 +191,14 @@ enum IslandSurface: Equatable, Sendable {
 /// Dock (invariant 5), so this type never sees the full frame at all.
 struct IslandLayout: Equatable {
     let visible: CGRect
+    /// Which screen edge Perch is welded to. Defaults to `.right`, which is what
+    /// every pre-placement call site and every golden value assumes.
+    let edge: IslandEdge
+    /// The built-in display's notch, in screen coordinates, when the island is on the
+    /// top edge of a display that has one. The top placement is supposed to read as
+    /// the notch itself growing, so the collapsed pill is never narrower than the
+    /// notch and is centred on it rather than on the screen.
+    let notch: CGRect?
     let slotCount: Int
     let signalCount: Int
     let surface: IslandSurface
@@ -154,8 +216,10 @@ struct IslandLayout: Equatable {
 
     init(visible: CGRect, slotCount: Int, signalCount: Int = 0,
          surface: IslandSurface = .overview, contentHeight: CGFloat? = nil,
-         showEyes: Bool = true) {
+         showEyes: Bool = true, edge: IslandEdge = .right, notch: CGRect? = nil) {
         self.visible = visible
+        self.edge = edge
+        self.notch = notch
         self.slotCount = slotCount
         self.signalCount = signalCount
         self.surface = surface
@@ -166,9 +230,48 @@ struct IslandLayout: Equatable {
     var isLibrary: Bool { surface == .library }
     var isWelcome: Bool { surface == .welcome }
 
-    var collapsedHeight: CGFloat {
-        IslandMetrics.collapsedHeight(slotCount: slotCount, showEyes: showEyes)
+    /// Kept as `collapsedHeight` because the probes, the checker and the golden
+    /// values all speak it: on a vertical edge it IS the island's height. On a
+    /// horizontal edge the same number is its width. That is the transposition —
+    /// `collapsedExtent` is the honest name and this is its alias.
+    var collapsedHeight: CGFloat { collapsedExtent }
+
+    /// Length of the collapsed strip ALONG the edge, for the cubes that fit.
+    var collapsedExtent: CGFloat {
+        IslandMetrics.collapsedHeight(slotCount: visibleCubeCount, showEyes: showEyes)
     }
+
+    /// How much room the strip has along this edge before it would leave the screen.
+    var maxCollapsedExtent: CGFloat {
+        switch edge {
+        case .right, .left:
+            // The full height, less the margins the panel keeps at both ends. This
+            // also retires the old "collapsed rail clips past ~35 cubes" bug: it now
+            // overflows into a pip instead of off the screen.
+            return max(visible.height - IslandMetrics.slackTop - IslandMetrics.bottomMargin,
+                       IslandMetrics.collapsedHeight(slotCount: 0, showEyes: showEyes))
+        case .top, .bottom:
+            return min(IslandMetrics.maxRailExtentHorizontal,
+                       visible.width - IslandMetrics.hoverMargin * 2)
+        }
+    }
+
+    /// How many cubes the collapsed strip actually shows. The rest become a "+N" pip;
+    /// nothing is ever silently dropped, and the expanded overview lists all of them.
+    var visibleCubeCount: Int {
+        guard slotCount > 0 else { return 0 }
+        let overhead = IslandMetrics.collapsedHeight(slotCount: 0, showEyes: showEyes)
+        let pitch = IslandMetrics.tileH + IslandMetrics.tileGap
+        // The pip occupies one pitch of its own once it exists, so solve for the
+        // count that leaves room for it rather than for one more cube.
+        let roomForCubes = maxCollapsedExtent - overhead + IslandMetrics.tileGap
+        let fits = max(Int((roomForCubes / pitch).rounded(.down)), 1)
+        if fits >= slotCount { return slotCount }
+        return max(fits - 1, 1)                 // one slot back for the pip
+    }
+
+    var hiddenCubeCount: Int { max(slotCount - visibleCubeCount, 0) }
+    var hasCubeOverflow: Bool { hiddenCubeCount > 0 }
 
     /// What the surface would like if the screen were infinite. Screen-independent
     /// on purpose: `expandedHeight` is the only place the display gets a vote, so
@@ -195,6 +298,28 @@ struct IslandLayout: Equatable {
         }
     }
 
+    // MARK: - Extent axis (along the edge)
+
+    /// The fixed point of the layout, along the edge.
+    ///
+    /// VERTICAL edges pin the island's leading (top) end, so growth is downward only
+    /// and the corner the cursor is sitting next to never moves. HORIZONTAL edges pin
+    /// the CENTRE instead and grow symmetrically, because the top placement is meant
+    /// to read as the notch widening — and a notch that grows out of one end reads as
+    /// a bar sliding, not as a notch.
+    var anchorTop: CGFloat {
+        min(visible.midY + collapsedExtent / 2, visible.maxY - IslandMetrics.slackTop)
+    }
+
+    /// Centre of the strip along a horizontal edge: the notch's centre when merging
+    /// with one, otherwise the middle of the screen.
+    var anchorCenterX: CGFloat {
+        let center = notch.map(\.midX) ?? visible.midX
+        let half = max(collapsedExtent, expandedExtent) / 2
+        // Never let a wide surface push the island off either end of the screen.
+        return min(max(center, visible.minX + half), visible.maxX - half)
+    }
+
     /// Room from the collapsed anchor down to the bottom of the visible frame.
     /// This — not the screen height — is what a downward-only surface can use, and
     /// it is roughly HALF the screen, because `anchorTop` centres the collapsed
@@ -203,27 +328,37 @@ struct IslandLayout: Equatable {
         anchorTop - visible.minY - IslandMetrics.bottomMargin
     }
 
-    /// The island's top edge for the surface being shown.
+    /// The island's leading edge along the extent axis, for the surface being shown.
     ///
-    /// The collapsed anchor is the fixed point for HOVER: the overview grows
-    /// downward only, so expanding can never move the surface out from under the
+    /// The collapsed anchor is the fixed point for HOVER: the overview grows away
+    /// from the edge only, so expanding can never move the surface out from under the
     /// cursor that is holding it open. An explicit surface is opened by a click, so
-    /// when it does not fit below the anchor it RISES instead of truncating —
-    /// bounded by the top of the visible frame. `hoverZone` still unions the
-    /// collapsed rect, so the trigger stays monotonic either way.
+    /// when it does not fit it RISES instead of truncating — bounded by the top of the
+    /// visible frame. `hoverZone` still unions the collapsed rect, so the trigger
+    /// stays monotonic either way. Horizontal edges have no such problem: their
+    /// surface grows along DEPTH, where the whole screen is available.
     var surfaceTop: CGFloat {
-        guard surface.isExplicit else { return anchorTop }
+        guard edge.isVertical, surface.isExplicit else { return anchorTop }
         let overflow = preferredHeight - roomBelowAnchor
         guard overflow > 0 else { return anchorTop }
         return min(anchorTop + overflow, visible.maxY - IslandMetrics.slackTop)
     }
 
     /// The tallest island this screen can show for this surface without any part of
-    /// it hanging below the visible frame. Every surface scrolls, so hitting this
-    /// cap costs the user a scroll — never a missing button.
+    /// it hanging off the visible frame. Every surface scrolls, so hitting this cap
+    /// costs the user a scroll — never a missing button.
     var maxSurfaceHeight: CGFloat {
-        max(surfaceTop - visible.minY - IslandMetrics.bottomMargin,
-            IslandMetrics.minSurfaceHeight)
+        switch edge {
+        case .right, .left:
+            return max(surfaceTop - visible.minY - IslandMetrics.bottomMargin,
+                       IslandMetrics.minSurfaceHeight)
+        case .top, .bottom:
+            // Depth, not extent: the surface hangs off the strip into the full height
+            // of the screen, so it is limited by the display, not by the anchor.
+            return max(visible.height - IslandMetrics.railThickness
+                        - IslandMetrics.slackTop - IslandMetrics.bottomMargin,
+                       IslandMetrics.minSurfaceHeight)
+        }
     }
 
     var expandedHeight: CGFloat { min(preferredHeight, maxSurfaceHeight) }
@@ -236,57 +371,105 @@ struct IslandLayout: Equatable {
         isLibrary ? IslandMetrics.libraryWidth : IslandMetrics.expandedWidth
     }
 
-    /// The island's top-right corner is the fixed point of the whole layout:
-    /// (visible.maxX, anchorTop), identical in both states.
-    var anchorTop: CGFloat {
-        min(visible.midY + collapsedHeight / 2, visible.maxY - IslandMetrics.slackTop)
+    // MARK: - The island's rects, per edge
+
+    /// Length along the edge when expanded. A vertical edge grows along the extent
+    /// axis (the surface's height); a horizontal one keeps the surface's WIDTH, but
+    /// never less than the strip it has to contain.
+    var expandedExtent: CGFloat {
+        switch edge {
+        case .right, .left:
+            return expandedHeight
+        case .top, .bottom:
+            return min(max(expandedWidth, collapsedExtent),
+                       visible.width - IslandMetrics.hoverMargin * 2)
+        }
+    }
+
+    /// Distance the island protrudes from its edge when expanded. On a horizontal
+    /// edge that is the strip plus the surface hanging below it — the dynamic-island
+    /// shape: cubes on the edge, content underneath.
+    var expandedDepth: CGFloat {
+        switch edge {
+        case .right, .left:
+            return expandedWidth
+        case .top, .bottom:
+            return IslandMetrics.railThickness + expandedHeight
+        }
     }
 
     /// Where the island is actually DRAWN, per state. This — not the panel — is
-    /// what hover and the eyes key off: the panel carries up to 236pt of
-    /// transparent slack, so asserting on it would hide a drifting island.
+    /// what hover and the eyes key off: the panel carries transparent slack, so
+    /// asserting on it would hide a drifting island.
     func islandRect(expanded: Bool) -> CGRect {
-        let w = expanded ? expandedWidth : IslandMetrics.collapsedWidth
-        let h = expanded ? expandedHeight : collapsedHeight
-        let top = expanded ? surfaceTop : anchorTop
-        return CGRect(x: visible.maxX - w, y: top - h, width: w, height: h)
+        let depth = expanded ? expandedDepth : IslandMetrics.railThickness
+        let extent = expanded ? expandedExtent : collapsedExtent
+        switch edge {
+        case .right:
+            let top = expanded ? surfaceTop : anchorTop
+            return CGRect(x: visible.maxX - depth, y: top - extent,
+                          width: depth, height: extent)
+        case .left:
+            let top = expanded ? surfaceTop : anchorTop
+            return CGRect(x: visible.minX, y: top - extent,
+                          width: depth, height: extent)
+        case .top:
+            return CGRect(x: anchorCenterX - extent / 2, y: visible.maxY - depth,
+                          width: extent, height: depth)
+        case .bottom:
+            return CGRect(x: anchorCenterX - extent / 2, y: visible.minY,
+                          width: extent, height: depth)
+        }
     }
 
     var collapsedRect: CGRect { islandRect(expanded: false) }
     var expandedRect: CGRect { islandRect(expanded: true) }
 
     /// THE PANEL NEVER CHANGES SIZE ON HOVER: it is always big enough for the
-    /// expanded state, and only the island inside it animates. A resizing panel
-    /// moved NSHostingView's coordinate space mid-animation, which read on screen
-    /// as the island pulling off the bezel and snapping back.
-    /// The panel follows `surfaceTop`, not `anchorTop`, so a surface that rose to
-    /// use the upper screen is still inside its own window.
+    /// expanded state, and only the island inside it animates. A resizing panel moved
+    /// NSHostingView's coordinate space mid-animation, which read on screen as the
+    /// island pulling off the bezel and snapping back.
     ///
-    /// The bottom clamp is now the SLACK's problem, not the island's: the island is
-    /// already capped at `maxSurfaceHeight`, so it always sits fully inside the
-    /// visible frame, and only the transparent stretch room below it can be cut off
-    /// on a short screen. Before, the island was uncapped and the PANEL was clamped,
-    /// which is backwards — the window then cropped real content (See All lost
-    /// 59-212pt depending on the display).
+    /// The island is already capped at `maxSurfaceHeight`, so it sits fully inside
+    /// the visible frame and only the transparent stretch slack can be cut off on a
+    /// short screen. Before, the island was uncapped and the PANEL was clamped, which
+    /// is backwards — the window then cropped real content.
     var panelFrame: CGRect {
         let expandedH = expandedHeight
-        let panelW = IslandMetrics.libraryWidth + IslandMetrics.slackLeft
-        let panelH = expandedH + IslandMetrics.slackTop
-            + IslandMetrics.slackBottom(islandHeight: expandedH)
-        let panelTop = surfaceTop + IslandMetrics.slackTop
-        let panelY = max(panelTop - panelH, visible.minY)
-        return CGRect(x: visible.maxX - panelW, y: panelY,
-                      width: panelW, height: panelTop - panelY)
+        let slackAlongDepth = IslandMetrics.slackLeft
+        let slackAhead = IslandMetrics.slackTop
+        let slackBehind = IslandMetrics.slackBottom(islandHeight: expandedH)
+        switch edge {
+        case .right, .left:
+            let panelW = IslandMetrics.libraryWidth + slackAlongDepth
+            let panelH = expandedH + slackAhead + slackBehind
+            let panelTop = surfaceTop + slackAhead
+            let panelY = max(panelTop - panelH, visible.minY)
+            let x = edge == .right ? visible.maxX - panelW : visible.minX
+            return CGRect(x: x, y: panelY, width: panelW, height: panelTop - panelY)
+        case .top, .bottom:
+            // Extent gets slack at BOTH ends here, because a horizontal island grows
+            // symmetrically from its centre.
+            let island = expandedRect
+            let panelW = min(island.width + slackAlongDepth * 2, visible.width)
+            let panelH = min(island.height + slackAhead + slackBehind, visible.height)
+            let x = min(max(island.midX - panelW / 2, visible.minX), visible.maxX - panelW)
+            let y = edge == .top
+                ? visible.maxY - panelH + min(slackAhead, visible.maxY - island.maxY)
+                : max(visible.minY - slackBehind, visible.minY)
+            return CGRect(x: x, y: min(y, visible.maxY - panelH), width: panelW, height: panelH)
+        }
     }
 
     /// Union of the collapsed island and the island as currently drawn, plus a
     /// margin for edge wobble.
     ///
-    /// MONOTONIC BY CONSTRUCTION — the expanded island shares the collapsed one's
-    /// top-right corner and is larger in both axes — so hovering can never move
-    /// the trigger out from under the cursor. Deriving this from the panel instead
-    /// would make the trigger 236pt wider than anything visible; deriving it from
-    /// the expanded state alone is the same feedback loop that gave 4Hz flicker.
+    /// MONOTONIC BY CONSTRUCTION — the expanded island contains the collapsed one on
+    /// every edge (vertical edges share a pinned corner and grow; horizontal edges
+    /// share a centre and grow both ways) — so hovering can never move the trigger
+    /// out from under the cursor. Deriving it from the panel instead would make the
+    /// trigger wider than anything visible; deriving it from the expanded state alone
+    /// is the same feedback loop that gave the 4Hz flicker.
     func hoverZone(expanded: Bool) -> CGRect {
         islandRect(expanded: expanded)
             .union(collapsedRect)

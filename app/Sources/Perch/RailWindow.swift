@@ -185,11 +185,21 @@ struct EyesView: View {
 /// resolves the layout; the view is told the result.
 @MainActor
 final class IslandGeometryModel: ObservableObject {
+    /// The whole resolved layout, not a handful of extracted numbers.
+    ///
+    /// Placement made the extracted-numbers version untenable: with four edges the
+    /// view needs the island's width AND height AND which way it grows AND how many
+    /// cubes fit, and every one of those recomputed in the view is another chance for
+    /// the window and its content to disagree. `IslandLayout` is a pure Equatable
+    /// value, so publishing it whole is cheap and there is exactly one answer.
+    @Published var layout: IslandLayout?
+
+    var edge: IslandEdge { layout?.edge ?? .right }
     /// Island height for the CURRENT surface, already clamped to the screen.
-    @Published var expandedHeight: CGFloat = IslandMetrics.detailHeight
+    var expandedHeight: CGFloat { layout?.expandedHeight ?? IslandMetrics.detailHeight }
     /// True when the screen forced the surface shorter than its content wants, so
     /// the surface should show its scroll affordance.
-    @Published var scrolls: Bool = false
+    var scrolls: Bool { layout?.isHeightLimitedByScreen ?? false }
 }
 
 struct RailView: View {
@@ -214,16 +224,17 @@ struct RailView: View {
 
     var body: some View {
         let expanded = interaction.state != .collapsed
-        let islandW = libraryMode ? RailWindow.libraryWidth
-            : (expanded ? RailWindow.expandedWidth : RailWindow.collapsedWidth)
-        let records = railRecords
-        // Expanded height comes from the panel's resolved layout (see
-        // IslandGeometryModel); collapsed height is pure fleet arithmetic and stays
-        // local so the rail can draw before the first relayout.
-        let islandH = expanded
-            ? geometry.expandedHeight
-            : IslandMetrics.collapsedHeight(slotCount: records.count,
-                                            showEyes: prefs.showEyes)
+        let edge = geometry.edge
+        // The island's SIZE comes from the panel's resolved layout, whole — see
+        // IslandGeometryModel. With four placements the view can no longer derive it
+        // without repeating the edge arithmetic, and a repeat is a disagreement
+        // waiting to happen.
+        let size = geometry.layout?.islandRect(expanded: expanded).size
+            ?? CGSize(width: RailWindow.collapsedWidth,
+                      height: IslandMetrics.collapsedHeight(slotCount: railRecords.count,
+                                                            showEyes: prefs.showEyes))
+        let islandW = size.width
+        let islandH = size.height
 
         // The island is sized here but the PANEL is sized by relayout() from the
         // same panelHeight() — and host.sizingOptions = [] stops this view from
@@ -240,18 +251,12 @@ struct RailView: View {
         // The rows are laid out ONCE at their final width and revealed by a growing
         // clip. Laying them out at the animating width would re-wrap text on every
         // frame — the "clipped, mangled rows" failure.
-        ZStack(alignment: .topTrailing) {
-            rows
-                .opacity(expanded ? 1 : 0)
-                .offset(x: expanded ? 0 : 6)   // rows arrive with the wall, not in place
-                .animation(RailWindow.fadeAnimation(expanding: expanded), value: expanded)
-            strip
-        }
-        .frame(width: islandW, height: islandH, alignment: .topTrailing)
-        .clipShape(IslandShape(tipRadius: expanded ? 16 : 8))
-        .background(islandFill(expanded: expanded))
+        island(edge: edge, expanded: expanded)
+        .frame(width: islandW, height: islandH, alignment: RailView.islandAlignment(edge))
+        .clipShape(IslandShape(tipRadius: expanded ? 16 : 8, edge: edge))
+        .background(islandFill(expanded: expanded, edge: edge))
         .overlay(
-            IslandShape(tipRadius: expanded ? 16 : 8)
+            IslandShape(tipRadius: expanded ? 16 : 8, edge: edge)
                 .stroke(Palette.confirm, lineWidth: 1.5)
                 .opacity(rimOpacity)
                 .allowsHitTesting(false)
@@ -305,8 +310,8 @@ struct RailView: View {
     ///
     /// Solid stays byte-for-byte what shipped: one flat near-black fill.
     @ViewBuilder
-    private func islandFill(expanded: Bool) -> some View {
-        let shape = IslandShape(tipRadius: expanded ? 16 : 8)
+    private func islandFill(expanded: Bool, edge: IslandEdge) -> some View {
+        let shape = IslandShape(tipRadius: expanded ? 16 : 8, edge: edge)
         switch prefs.appearance {
         case .solid:
             shape.fill(Color(white: 0.05))
@@ -314,6 +319,58 @@ struct RailView: View {
             shape
                 .fill(.ultraThinMaterial)
                 .overlay(shape.fill(Color(white: 0.06).opacity(0.55)))
+        }
+    }
+
+    /// Where the island's content is pinned inside its frame — the corner or edge
+    /// that must not move when the island grows.
+    static func islandAlignment(_ edge: IslandEdge) -> Alignment {
+        switch edge {
+        case .right: return .topTrailing
+        case .left: return .topLeading
+        case .top: return .top
+        case .bottom: return .bottom
+        }
+    }
+
+    /// The island's content, composed for its edge.
+    ///
+    /// VERTICAL edges keep the original arrangement: the strip welded to the bezel in
+    /// a ZStack, the surface revealed beside it. HORIZONTAL edges cannot do that — a
+    /// row of cubes and a column of rows do not overlap — so the strip and the surface
+    /// stack perpendicular to the edge, cubes ON the edge and content hanging off it.
+    /// That is also what makes the top placement read as the notch growing downward.
+    @ViewBuilder
+    private func island(edge: IslandEdge, expanded: Bool) -> some View {
+        switch edge {
+        case .right, .left:
+            ZStack(alignment: RailView.islandAlignment(edge)) {
+                rows
+                    .opacity(expanded ? 1 : 0)
+                    // Rows arrive WITH the wall, not in place — mirrored for the left
+                    // edge so they still slide out of the bezel rather than into it.
+                    .offset(x: expanded ? 0 : (edge == .right ? 6 : -6))
+                    .animation(RailWindow.fadeAnimation(expanding: expanded), value: expanded)
+                strip
+            }
+        case .top:
+            VStack(spacing: 0) {
+                strip
+                if expanded {
+                    rows
+                        .opacity(1)
+                        .animation(RailWindow.fadeAnimation(expanding: true), value: expanded)
+                }
+            }
+        case .bottom:
+            VStack(spacing: 0) {
+                if expanded {
+                    rows
+                        .opacity(1)
+                        .animation(RailWindow.fadeAnimation(expanding: true), value: expanded)
+                }
+                strip
+            }
         }
     }
 
@@ -325,8 +382,44 @@ struct RailView: View {
     ///
     /// Tiles are a MAP. The signal rows beside them are a QUEUE (priority-ordered).
     /// The map is what keeps the display honest; the queue answers "what next".
+    /// The cubes Perch actually draws on the strip, and how many it could not fit.
+    ///
+    /// A horizontal edge has a fraction of the room a vertical one does — the top
+    /// placement has to stay notch-sized or it stops reading as a notch — so the
+    /// strip shows what fits and the rest become a "+N" pip. Nothing disappears: the
+    /// expanded overview lists every session, hidden ones included. This also retires
+    /// the old vertical-edge bug where a fleet past ~35 cubes ran off the screen.
+    private var stripRecords: (shown: [SessionRecord], hidden: Int) {
+        let all = railRecords
+        let cap = geometry.layout?.visibleCubeCount ?? all.count
+        guard cap < all.count else { return (all, 0) }
+        return (Array(all.prefix(cap)), all.count - cap)
+    }
+
+    /// "+N", for the cubes that did not fit. Tapping it opens the roster, which is
+    /// the only place they all exist.
+    private func overflowPip(_ hidden: Int) -> some View {
+        Text("+\(hidden)")
+            .font(.system(size: 9, weight: .semibold))
+            .foregroundStyle(Color.white.opacity(0.7))
+            .frame(width: RailWindow.tileH, height: RailWindow.tileH)
+            .background(RoundedRectangle(cornerRadius: 6).fill(Color.white.opacity(0.12)))
+            .contentShape(Rectangle())
+            .onTapGesture {
+                interaction.pin()
+                syncExpansion()
+            }
+            .accessibilityLabel("\(hidden) more sessions")
+    }
+
     private var strip: some View {
-        VStack(spacing: prefs.showEyes ? RailWindow.eyeGap : 0) {
+        let edge = geometry.edge
+        let (shown, hidden) = stripRecords
+        // Along the edge, whichever axis that is. The cube's own size, its pitch and
+        // the face's row are identical in every placement — only the direction of the
+        // stacking changes, so this is one layout expressed twice rather than two.
+        return AxisStack(horizontal: edge.isHorizontal,
+                         spacing: prefs.showEyes ? RailWindow.eyeGap : 0) {
             // The face is one instance in both island states (see the note above), so
             // this is the only place it exists — switching it off here also removes
             // the row from IslandMetrics.collapsedHeight, and RailWindow stops the
@@ -339,8 +432,8 @@ struct RailView: View {
                         syncExpansion()
                     }
             }
-            VStack(spacing: RailWindow.tileGap) {
-                ForEach(railRecords) { record in
+            AxisStack(horizontal: edge.isHorizontal, spacing: RailWindow.tileGap) {
+                ForEach(shown) { record in
                     let slot = record.slot
                     let hovered = store.hoveredSlotID == slot.id
                     TileView(
@@ -371,15 +464,32 @@ struct RailView: View {
                     // The lean is now purely a response to the cursor, which is the
                     // only case where a 2pt shift is legible as motion rather than
                     // as a defect.
-                    .offset(x: hovered ? -2 : 0)
+                    // The lean pushes OUT of the wall, so its direction is the
+                    // placement's, not always -x. It moves into the capsule's own
+                    // padding, where it cannot clip.
+                    .offset(x: hovered ? RailView.leanOffset(edge).width : 0,
+                            y: hovered ? RailView.leanOffset(edge).height : 0)
                     .animation(.easeInOut(duration: 0.2), value: hovered)
                 }
+                if hidden > 0 { overflowPip(hidden) }
             }
             Spacer(minLength: 0)
         }
-        .padding(.vertical, RailWindow.padV)
-        .padding(.horizontal, RailWindow.padH)
-        .frame(width: RailWindow.collapsedWidth, alignment: .top)
+        .padding(edge.isHorizontal ? .horizontal : .vertical, RailWindow.padV)
+        .padding(edge.isHorizontal ? .vertical : .horizontal, RailWindow.padH)
+        .frame(width: edge.isHorizontal ? nil : RailWindow.collapsedWidth,
+               height: edge.isHorizontal ? RailWindow.collapsedWidth : nil,
+               alignment: edge.isHorizontal ? .leading : .top)
+    }
+
+    /// Which way a hovered cube leans: away from the welded wall, 2pt.
+    static func leanOffset(_ edge: IslandEdge) -> CGSize {
+        switch edge {
+        case .right: return CGSize(width: -2, height: 0)
+        case .left: return CGSize(width: 2, height: 0)
+        case .top: return CGSize(width: 0, height: 2)
+        case .bottom: return CGSize(width: 0, height: -2)
+        }
     }
 
     // MARK: The unified surface — overview, pinned detail, and rename
@@ -416,8 +526,12 @@ struct RailView: View {
             }
         }
         .padding(.vertical, RailWindow.padV)
-        .padding(.leading, RailWindow.padH + 4)
-        .padding(.trailing, RailWindow.railStripW + RailWindow.railGutter)
+        // The gutter reserved for the cube strip belongs on whichever side the strip
+        // is actually on. On a HORIZONTAL edge the strip is above or below, not beside,
+        // so reserving 44pt of width for it left the rows visibly shoved to one side
+        // with dead space against the far wall.
+        .padding(.leading, rowsInset(leading: true))
+        .padding(.trailing, rowsInset(leading: false))
         // The SAME resolved height the panel used. Recomputing it here is what let
         // the two disagree; see IslandGeometryModel.
         .frame(
@@ -425,6 +539,16 @@ struct RailView: View {
             height: geometry.expandedHeight,
             alignment: .top
         )
+    }
+
+    private func rowsInset(leading: Bool) -> CGFloat {
+        let gutter = RailWindow.railStripW + RailWindow.railGutter
+        let text = RailWindow.padH + 4
+        switch geometry.edge {
+        case .right: return leading ? text : gutter
+        case .left: return leading ? gutter : text
+        case .top, .bottom: return text
+        }
     }
 
     private func overview(pinned: Bool) -> some View {
@@ -1206,12 +1330,7 @@ final class RailWindow {
         // Tell the view the resolved height BEFORE the frame work, so the island and
         // its window are sized from one number in one pass. Guarded on change: this
         // is @Published and relayout() runs on every slots/history tick.
-        if geometry.expandedHeight != layout.expandedHeight {
-            geometry.expandedHeight = layout.expandedHeight
-        }
-        if geometry.scrolls != layout.isHeightLimitedByScreen {
-            geometry.scrolls = layout.isHeightLimitedByScreen
-        }
+        if geometry.layout != layout { geometry.layout = layout }
         // The DRAWN island, per state — not the panel. The panel carries up to
         // 236pt of transparent slack, so asserting on it would hide a drifting
         // island entirely.
@@ -1350,6 +1469,24 @@ final class RailWindow {
         return false
     }
 
+    /// The placement actually used: the user's choice unless the Dock has taken that
+    /// edge since they chose it (they can move the Dock at any time, and Perch must
+    /// not end up underneath it). Falling back is silent on purpose — an alert from a
+    /// bezel widget about a Dock move would be worse than the fallback.
+    private var resolvedEdge: IslandEdge {
+        // Verification only, and it says so: the Dock rule exists to stop a real
+        // collision, but the checker has to be able to photograph an edge the
+        // developer's own Dock happens to occupy — otherwise the only edges that ever
+        // get looked at are the ones this machine allows.
+        if let forced = ProcessInfo.processInfo.environment["PERCH_FORCE_EDGE"],
+           let edge = IslandEdge(rawValue: forced) {
+            return edge
+        }
+        let wanted = Prefs.shared.placement
+        if DockPresence.isAvailable(wanted, screen: pinnedScreen) { return wanted }
+        return DockPresence.availableEdges(screen: pinnedScreen).first ?? .right
+    }
+
     /// Which surface the navigation state is showing. Rename is a mode of the card,
     /// not a surface of its own, so it sizes like one.
     private var currentSurface: IslandSurface {
@@ -1406,7 +1543,9 @@ final class RailWindow {
                      signalCount: store?.attentionQueue.count ?? 0,
                      surface: currentSurface,
                      contentHeight: currentContentHeight(),
-                     showEyes: Prefs.shared.showEyes)
+                     showEyes: Prefs.shared.showEyes,
+                     edge: resolvedEdge,
+                     notch: NotchGeometry.notch(of: screen ?? pinnedScreen))
     }
 
     private var currentExpandedWidth: CGFloat { currentLayout().expandedWidth }
@@ -1419,8 +1558,39 @@ final class RailWindow {
 struct IslandShape: Shape {
     var tipRadius: CGFloat = 8    // ~ MacBook notch corner
     var fillet: CGFloat = 5       // subtle weld where walls rise into the bezel
+    /// Which edge the flat, welded side faces.
+    ///
+    /// The silhouette is authored ONCE, for the right edge, and transformed — not
+    /// re-authored per edge. Every curve in it is a scar (see the notes in
+    /// RailWindow): a second hand-written path would drift from this one the first
+    /// time either was touched, and the drift would be invisible until someone
+    /// switched placement.
+    var edge: IslandEdge = .right
 
     func path(in rect: CGRect) -> Path {
+        let base = edge.isVertical ? rect
+            : CGRect(x: 0, y: 0, width: rect.height, height: rect.width)
+        let path = rightEdgePath(in: base)
+        switch edge {
+        case .right:
+            return path
+        case .left:
+            // Mirror across x: the weld moves to x = 0.
+            return path.applying(CGAffineTransform(a: -1, b: 0, c: 0, d: 1,
+                                                   tx: base.width, ty: 0))
+        case .top:
+            // Rotate so the welded side lands on y = 0, keeping the outer tip corners
+            // on the far side. (x, y) -> (y, baseWidth - x).
+            return path.applying(CGAffineTransform(a: 0, b: -1, c: 1, d: 0,
+                                                   tx: 0, ty: base.width))
+        case .bottom:
+            // (x, y) -> (baseHeight - y, x): welded side lands on y = rect.height.
+            return path.applying(CGAffineTransform(a: 0, b: 1, c: -1, d: 0,
+                                                   tx: base.height, ty: 0))
+        }
+    }
+
+    private func rightEdgePath(in rect: CGRect) -> Path {
         let w = rect.width, h = rect.height
         let r = min(tipRadius, w / 2)
         let f = min(fillet, h / 2)

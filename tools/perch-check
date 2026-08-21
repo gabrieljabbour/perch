@@ -578,6 +578,104 @@ def first_click_scenario(res, verbose=False):
             proc.kill()
 
 
+def edge_scenario(res, edge, spec="needs_input,working,idle", verbose=False):
+    """The island welded to one specific edge, driven by a real cursor.
+
+    PERCH_FORCE_EDGE bypasses the Dock rule on purpose: this machine's Dock owns the
+    left edge, so without it the left placement could never be checked here at all,
+    and the edges nobody looks at are exactly the ones that rot.
+    """
+    name = "edge-%s" % edge
+    kill_scenario_apps()
+    time.sleep(0.8)
+    if os.path.exists(PROBE):
+        os.unlink(PROBE)
+    open(PROBE, "w").close()
+
+    env = dict(os.environ, PERCH_SCENARIO=spec, PERCH_PROBE=PROBE, PERCH_PREFS=PREFS,
+               PERCH_FORCE_EDGE=edge)
+    proc = subprocess.Popen([BINARY], env=env,
+                            stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
+    try:
+        warp(*away_cursor_target())
+        time.sleep(2.0)
+        records = [r for r in read_probe(PROBE) if r["kind"] == "relayout"]
+        if not records:
+            res.check(name, "launched", False, "no probe records")
+            return
+        c = records[-1]
+        isl, scr = c["islandRect"], c["screen"]
+
+        # Welded: the island's own edge sits ON the screen's, to the pixel.
+        gaps = {
+            "right": scr["x"] + scr["w"] - (isl["x"] + isl["w"]),
+            "left": isl["x"] - scr["x"],
+            "top": scr["y"] + scr["h"] - (isl["y"] + isl["h"]),
+            "bottom": isl["y"] - scr["y"],
+        }
+        res.check(name, "welded", abs(gaps[edge]) < 0.5,
+                  "gap to the %s edge = %+.1fpt (want 0)" % (edge, gaps[edge]))
+        res.check(name, "inside",
+                  isl["x"] >= scr["x"] - 0.5 and isl["y"] >= scr["y"] - 0.5 and
+                  isl["x"] + isl["w"] <= scr["x"] + scr["w"] + 0.5 and
+                  isl["y"] + isl["h"] <= scr["y"] + scr["h"] + 0.5,
+                  "island (%.0f,%.0f %.0fx%.0f) in screen (%.0f,%.0f %.0fx%.0f)" % (
+                      isl["x"], isl["y"], isl["w"], isl["h"],
+                      scr["x"], scr["y"], scr["w"], scr["h"]))
+        worst = max(c["overflow"].items(), key=lambda kv: kv[1])
+        res.check(name, "no-clip", worst[1] <= 0.5,
+                  "worst edge %s=%+.1fpt" % (worst[0], worst[1]))
+        # Orientation: a vertical edge is a tall strip, a horizontal one is a wide bar.
+        if edge in ("right", "left"):
+            res.check(name, "orientation", isl["h"] > isl["w"],
+                      "collapsed strip is %0.fx%.0f (want taller than wide)"
+                      % (isl["w"], isl["h"]))
+        else:
+            res.check(name, "orientation", isl["w"] > isl["h"],
+                      "collapsed strip is %.0fx%.0f (want wider than tall)"
+                      % (isl["w"], isl["h"]))
+
+        # Hover the island wherever it now lives, and assert it opens away from its
+        # edge without leaving the screen.
+        if edge == "right":
+            point = (isl["x"] + isl["w"] - 6, cocoa_to_cg_y(isl["y"] + isl["h"] / 2))
+        elif edge == "left":
+            point = (isl["x"] + 6, cocoa_to_cg_y(isl["y"] + isl["h"] / 2))
+        elif edge == "top":
+            point = (isl["x"] + isl["w"] / 2, cocoa_to_cg_y(isl["y"] + isl["h"] - 6))
+        else:
+            point = (isl["x"] + isl["w"] / 2, cocoa_to_cg_y(isl["y"] + 6))
+        mark = len(read_probe(PROBE))
+        warp(*point)
+        time.sleep(2.0)
+        after = [r for r in read_probe(PROBE)[mark:] if r["kind"] == "relayout"
+                 and r["expanded"]]
+        res.check(name, "hover-opens", bool(after),
+                  "%d expanded layouts after hovering the %s edge" % (len(after), edge))
+        if after:
+            e = after[-1]
+            eisl = e["islandRect"]
+            res.check(name, "grew-away",
+                      (eisl["w"] > isl["w"] - 0.5) and (eisl["h"] > isl["h"] - 0.5),
+                      "island %.0fx%.0f -> %.0fx%.0f"
+                      % (isl["w"], isl["h"], eisl["w"], eisl["h"]))
+            res.check(name, "expanded-inside",
+                      eisl["x"] >= scr["x"] - 0.5 and eisl["y"] >= scr["y"] - 0.5 and
+                      eisl["x"] + eisl["w"] <= scr["x"] + scr["w"] + 0.5 and
+                      eisl["y"] + eisl["h"] <= scr["y"] + scr["h"] + 0.5,
+                      "expanded (%.0f,%.0f %.0fx%.0f)"
+                      % (eisl["x"], eisl["y"], eisl["w"], eisl["h"]))
+        if verbose:
+            for r in read_probe(PROBE):
+                print("    " + json.dumps(r, sort_keys=True))
+    finally:
+        proc.terminate()
+        try:
+            proc.wait(timeout=3)
+        except Exception:
+            proc.kill()
+
+
 def surface_scenario(res, name, spec, surface, verbose=False):
     """A surface the user CLICKS into: the session card and See all.
 
@@ -753,6 +851,8 @@ def main():
         if not args.scenario:
             welcome_scenario(res, verbose=args.verbose)
             first_click_scenario(res, verbose=args.verbose)
+            for edge in ("right", "left", "top", "bottom"):
+                edge_scenario(res, edge, verbose=args.verbose)
             surface_scenario(res, "seeall", "needs_input,working,idle", "seeall",
                              verbose=args.verbose)
             surface_scenario(res, "settings", "needs_input,working,idle", "settings",

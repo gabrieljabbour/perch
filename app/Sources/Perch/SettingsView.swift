@@ -1,3 +1,4 @@
+import AppKit
 import SwiftUI
 
 /// Preferences, inside the island rather than in a separate window.
@@ -24,6 +25,8 @@ struct SettingsView: View {
             VStack(alignment: .leading, spacing: 14) {
                 toggle(SettingsCopy.eyesTitle, SettingsCopy.eyesDetail,
                        isOn: prefs.showEyes) { prefs.setShowEyes($0) }
+
+                placementPicker
 
                 appearancePicker
 
@@ -93,6 +96,37 @@ struct SettingsView: View {
         }
     }
 
+    /// Placement, with the Dock's edge visibly unavailable rather than missing.
+    ///
+    /// Showing it greyed with the reason attached answers the question the user would
+    /// otherwise ask ("why can't I put it on the left?"); silently dropping the option
+    /// looks like a bug in Perch rather than a consequence of where their Dock is.
+    private var placementPicker: some View {
+        let available = DockPresence.availableEdges(screen: NSScreen.main)
+        let blocked = DockPresence.dockEdge(screen: NSScreen.main)
+        return VStack(alignment: .leading, spacing: 4) {
+            Text(SettingsCopy.placementTitle)
+                .font(.system(size: 12, weight: .medium))
+                .foregroundStyle(Color.white.opacity(0.9))
+            Text(blocked.map(SettingsCopy.placementDetail(dockEdge:))
+                    ?? SettingsCopy.placementDetailNoDock)
+                .font(.system(size: 10.5))
+                .foregroundStyle(Color.white.opacity(0.55))
+                .fixedSize(horizontal: false, vertical: true)
+            HStack(spacing: 6) {
+                ForEach(IslandEdge.allCases, id: \.self) { option in
+                    let usable = available.contains(option)
+                    Button(option.label) { prefs.setPlacement(option) }
+                        .buttonStyle(SegmentButtonStyle(selected: prefs.placement == option))
+                        .disabled(!usable)
+                        .opacity(usable ? 1 : 0.35)
+                        .help(usable ? "" : SettingsCopy.dockOccupies)
+                }
+            }
+            .padding(.top, 2)
+        }
+    }
+
     private var appearancePicker: some View {
         VStack(alignment: .leading, spacing: 4) {
             Text(SettingsCopy.appearanceTitle)
@@ -149,6 +183,14 @@ enum SettingsCopy {
     static let eyesTitle = "Show the eyes"
     static let eyesDetail = "The little face at the top of the rail. Turning it off "
         + "also shortens the rail by that row."
+
+    static let placementTitle = "Where Perch lives"
+    static let dockOccupies = "Your Dock is on this edge"
+    static func placementDetail(dockEdge: IslandEdge) -> String {
+        "Pick a screen edge. \(dockEdge.label) is unavailable — your Dock is there, "
+            + "and both would fight for the same strip."
+    }
+    static let placementDetailNoDock = "Pick a screen edge for the rail."
 
     static let appearanceTitle = "Appearance"
     static let appearanceDetail = "Solid is the near-black bezel look. Glass lets your "

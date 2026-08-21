@@ -67,11 +67,50 @@ This replaced the earlier grouped overview. The grouped browser prototype remain
 in the repository for comparison, but the owner approved the aligned model because
 it makes cube identity obvious while preserving visible working status.
 
+### Placement (2026-08-20)
+
+Perch can be welded to the **right, left, top or bottom** edge — except the edge the
+Dock is on. Sharing an edge with the Dock means both of them revealing on the same
+cursor gesture and fighting for the same strip, so the Dock's edge is shown in the
+picker but disabled, with the reason attached. `DockPresence` reads
+`com.apple.dock orientation` (the only signal that works when the Dock auto-hides —
+an auto-hidden Dock still takes the edge the moment the cursor arrives) and
+cross-checks it against the `frame`/`visibleFrame` insets; if the two disagree, the
+edge is treated as blocked. A hand-edited prefs file cannot bypass this:
+`Prefs.setPlacement` refuses too, and `RailWindow` falls back silently if the Dock
+moves onto Perch's edge later.
+
+Two families, not four cases (`IslandEdge.isVertical`):
+
+- **Vertical edges (right, left)** keep everything the right edge always had: the
+  strip welded to the bezel, the surface revealed beside it, the leading corner
+  pinned so growth is downward only.
+- **Horizontal edges (top, bottom)** transpose it: the cubes run ALONG the edge and
+  the surface hangs off it, cubes-on-the-edge with content underneath. The anchor is
+  the CENTRE, not a corner, so the island grows symmetrically — a notch that grew out
+  of one end would read as a bar sliding, not as a notch. On a notched display the
+  top placement centres on the **notch** (`NotchGeometry`, derived from
+  `safeAreaInsets` and the two auxiliary menu-bar areas — never a hard-coded width)
+  so it reads as the notch itself expanding and contracting.
+
+**Cube overflow.** A horizontal edge has a fraction of a vertical edge's room, so the
+strip shows the cubes that fit and the rest become a `+N` pip that opens the roster.
+Nothing is dropped — the expanded overview lists every session. The same mechanism
+retires the old "collapsed rail clips past ~35 cubes" bug on vertical edges.
+
+**Scoped invariant.** The one-to-one, same-pitch alignment between rows and cubes is
+a VERTICAL-edge promise, and cannot be otherwise: a row of cubes and a column of rows
+have no shared axis. On horizontal edges the ORDER is still identical and the
+hover cross-highlight still pairs a row with its cube, but the pitch alignment does
+not apply. Do not "fix" this by rotating the roster.
+
 ### Settings (2026-08-20)
 
 Three preferences, each written through immediately with no Apply button — every
 one of them changes something the user can see the instant they toggle it:
 
+- **Where Perch lives.** The four edges, with the Dock's disabled (see Placement
+  above).
 - **Show the eyes.** Off hides the face, stops the eye model's three timers, and
   removes the face's row *and* its gap from the collapsed rail's height. A hidden
   view that still cost 15Hz and still reserved 22pt would be a worse bug than the
@@ -276,9 +315,15 @@ The following rules came from real regressions:
    y-up coordinates).
 9. Active slot identity and order remain stable. Gaps and cleanup must not cause
    live sessions to jump.
-10. Overview rows and cubes share the exact order and 30 pt pitch.
-11. Hover is polled at 15 Hz. Do not replace it casually with SwiftUI `.onHover`.
-12. Only `EyesView` observes `EyeModel`. Re-observing the 15 Hz eye model in
+10. Overview rows and cubes share the exact order, and on VERTICAL edges the exact
+    30 pt pitch. Horizontal edges keep the order and the cross-highlight only — a
+    row of cubes and a column of rows share no axis.
+11. Placement is a value, not a variant. Every rect comes from `IslandLayout` with an
+    `edge`, and the silhouette is authored once for the right edge and transformed.
+    A second hand-written path or a second layout formula per edge WILL drift, and
+    the drift is invisible until somebody switches placement.
+12. Hover is polled at 15 Hz. Do not replace it casually with SwiftUI `.onHover`.
+13. Only `EyesView` observes `EyeModel`. Re-observing the 15 Hz eye model in
     `RailView` invalidates the whole scroll surface and makes scrolling rough.
 
 Never “verify” a layout change only by reading the code. Run the geometry checks
@@ -333,6 +378,11 @@ At the last full verification (2026-08-20, adaptive sizing):
 
 Use `tools/perch-bezel` when the visual edge weld, clipping, or animation path
 changes. Add a regression check for every geometry bug fixed.
+
+**Photographing an edge the Dock owns.** `PERCH_FORCE_EDGE=right|left|top|bottom`
+bypasses the Dock rule for verification only. Without it, this machine's left-hand
+Dock means the left placement can never be photographed here — and an edge nobody
+looks at is an edge that rots. `perch-check` uses it for all four `edge-*` scenarios.
 
 **Photographing a click-only surface.** `PERCH_SURFACE=card|seeall` (honoured only
 alongside `PERCH_SCENARIO`) opens that surface at launch, the same way
@@ -403,7 +453,9 @@ native implementation**.
 
 ### Approved direction, not yet native
 
-1. Placement presets: right, left, top near the notch, and bottom.
+1. ~~Placement presets: right, left, top near the notch, and bottom.~~ **Landed
+   2026-08-20** — see §2 Placement. Still owed: the eyeball pass on the top and
+   bottom edges (queued on an unlock watcher; the analytic layer is green).
 2. Multi-monitor placement persistence/follow-active-display policy.
 3. Optional playful urgency gesture (arm/flag), disabled by default and bounded.
 

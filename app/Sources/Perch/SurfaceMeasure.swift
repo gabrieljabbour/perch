@@ -163,3 +163,23 @@ struct SurfaceScroll<Content: View>: View {
         .scrollBounceBehavior(.basedOnSize)
     }
 }
+
+/// A stack whose axis is a value, so one layout serves every placement.
+///
+/// The strip is the same arrangement — face, then cubes, then whatever did not fit —
+/// on all four edges; only the direction changes. Writing it as an `HStack` and a
+/// `VStack` side by side would mean two layouts to keep in step, and the one the
+/// developer does not use daily would be the one that broke.
+struct AxisStack<Content: View>: View {
+    let horizontal: Bool
+    let spacing: CGFloat
+    @ViewBuilder var content: Content
+
+    var body: some View {
+        if horizontal {
+            HStack(spacing: spacing) { content }
+        } else {
+            VStack(spacing: spacing) { content }
+        }
+    }
+}
