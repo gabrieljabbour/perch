@@ -246,7 +246,14 @@ def derive_handle():
                 break
             parent, dev = int(out[0]), out[1]
             if dev in ("??", "?", "-"):
-                break
+                # KEEP WALKING. Claude Code spawns hooks detached, so the immediate
+                # ancestors have no controlling tty while `claude` itself, two or three
+                # levels up, does. Breaking here left 6 of 9 live sessions on this
+                # machine with neither tty nor pid — which disables the consumer's
+                # liveness check (kill(pid, 0)) and makes a focused-session highlight
+                # impossible, since tty is the only key that joins to a terminal.
+                cur = parent
+                continue
             # macOS `ps -o tty=` prints "s004" for /dev/ttys004 (and sometimes
             # "ttys004"); normalise both, or the device path never resolves.
             if dev.startswith("/dev/"):

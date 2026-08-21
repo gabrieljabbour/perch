@@ -1001,3 +1001,79 @@ only cleaned, not reconsidered. Improving it means changing what the adapters re
 "the last thing the model said" is often not "what this session is doing" — and that
 is an adapter change with its own verification story. Left for a separate pass rather
 than half-done.
+
+---
+
+# SECTION 16 — "You are here": the focused terminal's cube (2026-08-21, night)
+
+Owner asked whether Perch could detect which terminal session they had clicked into
+and highlight that cube. A research agent answered first, measuring on this machine;
+the build follows its recommendation exactly.
+
+## What was built — and what was deliberately not
+
+**Built (Tier A+):** `NSWorkspace.didActivateApplicationNotification` (free, no
+prompt) plus ONE Apple Event per terminal kind Perch can already focus — Apple
+Terminal's `tty of selected tab of front window` and iTerm2's `tty`/`id of current
+session of current window`. The answer joins to the `tty` an emitter already recorded
+in the session's handle.
+
+**Not built, on evidence:**
+
+- **The Accessibility tier.** It yields a window TITLE, not an identity (Apple
+  Terminal's title contains no tty unless the user enables it), and TCC keys trust to a
+  code signature that changes on every rebuild of an ad-hoc-signed binary — the grant
+  would die daily, silently, with a stale row still showing in System Settings.
+- **Polling.** Nothing polls. The marker is refreshed on app activation and on the
+  hover-enter edge, because the only moment it has to be true is when the user looks at
+  the rail. Idle cost: zero new timers.
+- **Ghostty and VS Code.** Neither exposes a tty or pid per pane; every Apple Event
+  sent to Ghostty during research timed out, twice for the full two minutes. Sessions
+  in those terminals simply get no marker.
+
+## The honesty rules, enforced in code and tests
+
+- **Ambiguity is not a tie-break.** Two live sessions on one tty (tmux panes, an agent
+  launched from a shell that ran another) resolve to NO marker.
+- **Never match on cwd.** It is the only key Ghostty offers and a coin flip here — this
+  fleet runs many agents in one repository.
+- **Never prompt.** `FocusPresence.canAutomate` calls
+  `AEDeterminePermissionToAutomateTarget` with `askUserIfNeeded: false`, so a passive
+  marker can never be the thing that raises an Automation dialog. A test asserts the
+  check returns fast, because a check that hangs is a check that is asking.
+- **Machine-local only**, ended sessions never marked, and absence of a marker means
+  "cannot tell" — never "no session".
+- The marker itself is a 3pt bar hugging the cube's inboard side: deliberately unlike
+  hover (which strokes the cube's outline) and unlike pinning (a violet frame around
+  it), so it cannot be read as either.
+
+## Prerequisite bug, fixed: 6 of 9 sessions had no tty at all
+
+`derive_handle()` in `adapters/claude-code/ase-emit.sh` walked up the process tree for
+the tty-owning ancestor and **stopped at the first process with no controlling tty**.
+Claude Code spawns hooks detached, so the immediate ancestors have no tty while
+`claude` itself, two or three levels up, does — which is why the live registry held six
+sessions with neither `tty` nor `pid`. That also disabled the consumer's `kill(pid, 0)`
+liveness check for those sessions, so this fix pays for itself twice.
+
+Verified: emitting through the real hook from a detached shell now yields
+`{"kind":"apple-terminal","tty":"/dev/ttys009","pid":75727,…}` where it previously
+yielded no tty. 21/21 adapter tests still pass. Existing registry entries keep their
+old shape until each session next emits.
+
+## Verification
+
+- 111/111 Swift tests (7 new in `FocusPresenceTests`, all on the pure mapping).
+- Live, end-to-end, against a sandboxed registry (`ASE_HOME`) whose sessions were given
+  the tty Terminal reported for its own front tab at that moment
+  (`~/Desktop/perch-shots/focus-marker.png`): the matching cube carries the bar; a cube
+  with a different tty does not; a cube with no handle does not. That is the feature and
+  its two honest-absence cases in one frame.
+
+## Known limits
+
+The Automation grant is load-bearing: Perch already holds it for Open Session, and the
+marker reuses it, but a user who has never opened a session will get no marker until
+they do — by design, since the alternative is prompting from a hover. And the highlight
+follows the FRONT window only; a terminal visible on another display but not frontmost
+is not "where you are".

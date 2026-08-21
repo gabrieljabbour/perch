@@ -469,6 +469,7 @@ struct RailView: View {
                         slot: slot,
                         now: store.now,
                         pinned: record.pinned,
+                        focusedTerminal: store.focusedSlotID == slot.id,
                         onTap: {
                             interaction.select(slot.id)
                             syncExpansion()
@@ -774,6 +775,8 @@ final class RailWindow {
     let interaction = PerchInteractionCoordinator()
     /// The resolved island size. relayout() writes it; RailView reads it.
     let geometry = IslandGeometryModel()
+    /// Which terminal the user is in, refreshed on app switches and on hover.
+    let focus = FocusPresence()
 
     private var hoverTimer: Timer?
     private var collapseAt: Date?
@@ -892,6 +895,12 @@ final class RailWindow {
             }
         }
         syncEyes()
+        focus.start()
+        focus.$focusedTTY
+            .removeDuplicates()
+            .receive(on: RunLoop.main)
+            .sink { [weak self] _ in self?.syncFocusedSlot() }
+            .store(in: &cancellables)
 
         // SwiftUI .onHover tracking areas go stale when the panel's frame
         // animates (= the "stuck-open island" bug), so hover is polled at
@@ -1272,6 +1281,8 @@ final class RailWindow {
         guard let store, panel.isVisible else { return }
         let mouse = NSEvent.mouseLocation
         let inside = hoverZone.contains(mouse)
+        // Captured before `lastInside` is updated below, or the edge is always false.
+        let justEntered = inside && lastInside != true
         if inside != lastInside {
             lastInside = inside
             probe("hover", extra: ["inside": inside,
@@ -1290,6 +1301,12 @@ final class RailWindow {
         // the way to a scrollbar would throw the whole roster open.
         let revealed = updateHiddenState(inside: inside, store: store)
 
+        if justEntered {
+            // The user just looked at the rail: this is the only moment the marker has
+            // to be true, which is why nothing polls for it.
+            focus.refreshIfStale()
+            syncFocusedSlot()
+        }
         if inside || store.islandPinned || interaction.state.isPinned {
             collapseAt = nil
             if inside, revealed { interaction.hoverEntered() }
@@ -1315,6 +1332,16 @@ final class RailWindow {
         if panel.ignoresMouseEvents == overIsland {
             panel.ignoresMouseEvents = !overIsland
         }
+    }
+
+    /// Joins the focused terminal to a slot. Ambiguity clears the marker rather than
+    /// guessing — see FocusPresence.focusedSlot.
+    private func syncFocusedSlot() {
+        guard let store else { return }
+        let id = FocusPresence.focusedSlot(tty: focus.focusedTTY,
+                                           nativeID: focus.focusedNativeID,
+                                           slots: store.slots)
+        if store.focusedSlotID != id { store.focusedSlotID = id }
     }
 
     /// Idempotent: `EyeModel.start()` already guards against double-starting, and

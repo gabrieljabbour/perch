@@ -23,6 +23,11 @@ final class SessionStore: ObservableObject {
     /// island's rect is invariant while this changes.
     @Published var hoveredSlotID: String?
 
+    /// The session whose terminal the user is actually looking at, when Perch can tell
+    /// (see `FocusPresence`). Like `hoveredSlotID` this is pure presentation: it must
+    /// never reach the sizing path, and nil means "cannot tell", never "none".
+    @Published var focusedSlotID: String?
+
     /// True while a context menu is open. An open NSMenu swallows mouse-moved events
     /// but the hover poll keeps running, so without this the island collapses out from
     /// under its own menu.

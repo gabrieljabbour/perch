@@ -9,6 +9,8 @@ struct TileView: View {
     let slot: Slot
     let now: Date            // store heartbeat — drives the waiting arc
     let pinned: Bool
+    /// This session's terminal is the one the user is looking at right now.
+    var focusedTerminal: Bool = false
     let onTap: () -> Void
     let consumeEmphasis: () -> Void
 
@@ -44,6 +46,23 @@ struct TileView: View {
                     .stroke(Color(red: 0.63, green: 0.51, blue: 1.0).opacity(0.9), lineWidth: 1.5)
                     .padding(-3)
                     .allowsHitTesting(false)
+            }
+        }
+        // "You are here": the terminal tab currently in front is THIS session.
+        //
+        // A bar hugging the cube's inboard side, deliberately unlike the two markers it
+        // must not be confused with — hover strokes the cube's outline, and a pinned
+        // session gets a violet frame AROUND it. It is also drawn inside the strip's own
+        // padding, so it cannot clip against the silhouette.
+        .overlay(alignment: .leading) {
+            if focusedTerminal, slot.file != nil {
+                RoundedRectangle(cornerRadius: 1.5)
+                    .fill(Color.white.opacity(0.9))
+                    .frame(width: 3)
+                    .padding(.vertical, 3)
+                    .offset(x: -5)
+                    .allowsHitTesting(false)
+                    .transition(.opacity)
             }
         }
         .contentShape(Rectangle())
