@@ -1132,6 +1132,19 @@ final class RailWindow {
                 "top": -minY, "bottom": maxY - size.height]
     }
 
+    /// Stable machine names for the surfaces, so a check can name what it is looking
+    /// at. Deliberately not `String(describing:)`: that would rename every check's
+    /// expectation the day someone renames a case.
+    private func surfaceName(_ surface: IslandSurface) -> String {
+        switch surface {
+        case .overview: return "overview"
+        case .detail: return "detail"
+        case .library: return "library"
+        case .welcome: return "welcome"
+        case .settings: return "settings"
+        }
+    }
+
     private func probe(_ kind: String, extra: [String: Any] = [:]) {
         guard let path = RailWindow.probePath, let store else { return }
         let expanded = store.islandExpanded
@@ -1142,10 +1155,21 @@ final class RailWindow {
                                expanded: false)
         let f = panel.frame
         let vis = pinnedScreen.visibleFrame
+        let fullFrame = pinnedScreen.frame
         var record: [String: Any] = [
             "kind": kind,
             "t": Date().timeIntervalSince1970,
             "expanded": expanded,
+            // WHICH surface and WHICH placement produced this rect. Without these a
+            // failing number cannot be attributed — and worse, a check that opened a
+            // surface with PERCH_SURFACE (or forced an edge with PERCH_FORCE_EDGE) had
+            // no way to notice the knob had been ignored, so it silently asserted the
+            // overview's geometry and passed. A click check also cannot tell "the card
+            // opened" from "the click was swallowed" by height alone: the card and the
+            // overview are the same height at some fleet sizes, which is exactly how
+            // the first-click check read as a failure while the click worked.
+            "surface": surfaceName(currentSurface),
+            "edge": resolvedEdge.rawValue,
             "visible": panel.isVisible,
             "slots": railRecords.count,
             "signals": store.attentionQueue.count,
@@ -1154,6 +1178,12 @@ final class RailWindow {
                            "w": islandRect.width, "h": islandRect.height],
             "panel": ["x": f.minX, "y": f.minY, "w": f.width, "h": f.height],
             "screen": ["x": vis.minX, "y": vis.minY, "w": vis.width, "h": vis.height],
+            // The display's FULL frame, menu-bar row included. The top placement welds
+            // to THIS, not to visibleFrame — that is what makes it part of the notch —
+            // so a checker holding only visibleFrame measures a 33pt "gap" that is the
+            // fusion working as designed.
+            "full": ["x": fullFrame.minX, "y": fullFrame.minY,
+                     "w": fullFrame.width, "h": fullFrame.height],
             // Flush against the bezel? Must be 0.
             // Flush against the bezel is a property of the ISLAND, not the panel:
             // the panel is permanently expanded-sized and would always read 0.

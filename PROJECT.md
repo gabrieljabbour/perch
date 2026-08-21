@@ -396,12 +396,20 @@ cd prototype && npm run build
 git diff --check
 ```
 
-At the last full verification (2026-08-20, adaptive sizing):
+At the last full verification (2026-08-21, checker rebuild):
 
 - 66 native Swift tests passed;
 - 21 adapter tests passed;
-- 177 deterministic geometry checks passed;
-- all four surfaces were photographed on the real app.
+- 176 UI checks: 168 passed, 0 failed, 8 skipped, in 28s;
+- all four surfaces were photographed on the real app (2026-08-20).
+
+`perch-check`'s total is a CONSTANT — every check either reports a verdict or
+reports an explicit SKIP with the reason it could not run. If the total moves,
+the suite changed, not the weather. The 8 skips above are the click checks
+(console locked) and `no-clip` on the three edges the app's own overflow maths
+does not describe; a SKIP is a hole in coverage, never a pass. Use `--only
+<substring>` to run one scenario while iterating, and remember a filtered
+total is not comparable with a full one.
 
 Use `tools/perch-bezel` when the visual edge weld, clipping, or animation path
 changes. Add a regression check for every geometry bug fixed.

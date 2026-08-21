@@ -1104,3 +1104,170 @@ and was updated deliberately — that string was the bug.
 Not attempted: rewriting what Codex and Amplifier report. Their watcher reads
 transcripts rather than receiving hook payloads, so the same improvement there is a
 different piece of work with its own evidence to gather.
+
+---
+
+# SECTION 17 — the checker itself was the thing that needed checking (2026-08-21, night)
+
+Owner: *"the checking and verifying system that we have, where you click through all
+the things — that should be a little bit better. Make that more efficient, get rid of
+the unnecessary thing, because I don't know if it's been updated recently, and make it
+actually useful."*
+
+It had not been updated recently in the places that mattered. `tools/perch-check` grew
+by accretion through adaptive sizing, four-edge placement, notch fusion, Settings and
+first-click, and by tonight it was slow (120s), unstable in its own totals, and — worse
+than either — reporting three failures that were not bugs and hiding checks that could
+not fail.
+
+## Before and after
+
+| | before | after |
+|---|---|---|
+| runtime, full suite | 120s | **27s** |
+| app launches | 20 | 18 (16 when the console is locked) |
+| checks reported | 214 | **176** (168 pass, 0 fail, 8 skip) |
+| totals across 3 runs | 214/214/214, but historically 177–214 | 176/176/176, output byte-identical bar the temp-dir name |
+| failures across 3 runs | 4, 4, 4 — none of them bugs | 0 |
+| checks that could not fail | at least 15 | 0 known |
+
+## The three "failures" were the checker being stale
+
+1. **`edge-top` welded / inside / expanded-inside** reported a 33pt gap and an island
+   outside the screen. Both were the notch fusion working exactly as designed: the top
+   placement welds to the display's FULL frame (menu-bar row included, 1117 here), and
+   the check measured against `visibleFrame` (1084). The probe published only
+   `visibleFrame`, so the check could not have been right. It now measures the top edge
+   against the full frame and says which frame it used in the detail string.
+2. **`one-click-opens-card`** reported "the click was swallowed". The console was
+   **locked** — `CGSSessionScreenIsLocked` — and the window server drops synthetic
+   clicks behind a lock screen. Everything else passed because a locked console still
+   reports displays, still moves the cursor and still lets the app lay out; only clicks
+   die. That is the single worst failure mode a suite can have, so lock state is now
+   detected by name and the click checks SKIP with "unlock the screen and re-run".
+   The old check also inferred "the card opened" from an island-height delta, and the
+   card and the overview are the same height at two cubes, so it could not have
+   distinguished the two outcomes even with the screen unlocked.
+
+## What was deleted, and why it was dead
+
+- **Five of the eight fleet scenarios** (`need-top`, `need-centre`, `need-bottom`,
+  `all-quiet`, `quiet-fleet`). They varied WHERE the waiting cube sat, because the
+  island used to lean ±4° toward it and an off-centre need was the only thing that
+  clipped. The lean was removed weeks ago; the file's own header still described it.
+  Nothing in the layout reads a cube's position now — the arithmetic reads slot count
+  and signal count — so the four survivors vary those instead (`solo` 1, `mixed` 5 with
+  an off-centre need kept as a witness, `crowded` 6 signals, `swarm` 12 with the
+  overflow pip). This is the whole runtime saving that is not sleep removal, and it is
+  the one place isolation was traded: five fleet shapes are no longer photographed
+  individually. What is kept is that every surviving launch is still one fleet, one
+  placement, one probe file, so a failure names exactly one thing.
+- **`no-pin`** — "0 records with the island pinned open" in a scenario that never
+  clicks anything, so `islandPinned` could not become true. Vacuous by construction,
+  eight times per run.
+- **`stable` as "≤2 distinct panel frames in a window"**. In its surface form it
+  printed `0 distinct frames after the surface settled` on every run: no records in the
+  window meant no distinct frames meant stable, so all four surface scenarios carried a
+  check that would have passed on a completely broken surface. Stability is now
+  measured with the opposite polarity — how many NEW layouts arrive in 0.6s while
+  nothing is being asked of the app, which can only pass by the app genuinely being at
+  rest. The 4Hz flap that motivated the original check would put two or three records
+  in that window.
+- **`no-clip` on the left, top and bottom edges** is now an explicit SKIP with its
+  reason: `RailWindow.overflow` composes the celebration stretch over an island pinned
+  to the panel's TRAILING corner, which is only where the island is on the right edge.
+  On the other three it measured a rectangle that is not drawn. Containment there is
+  asserted properly by the new `in-panel` / `expanded-in-panel` checks, computed in
+  screen coordinates from `islandRect` and the window frame, and the transient stretch
+  remains `perch-bezel`'s job.
+- The shared `/tmp/perch-probe.jsonl` and `/tmp/perch-prefs-check.json`.
+
+## The flakes, and the actual cause of each
+
+Every one of these is a mechanism, not a guess — the failures "that did not reproduce"
+reproduced fine, just not on the run anybody looked at.
+
+1. **One probe file for twenty apps.** The previous scenario was killed with `pkill`
+   and given a fixed 0.8s to die. If it outlived that, it appended its own layouts to
+   the next scenario's log, and the checker compared frames from two different fleets.
+   Fixed twice over: one private probe (and prefs) file per launch, and `kill` now
+   WAITS for the process to be gone, escalating to `-9`, and reports failure if it
+   cannot get there. Two islands polling one cursor is the phantom-failure engine.
+2. **Fixed sleeps racing the 15Hz hover poll.** Every state change was a `sleep(2.0)`
+   and a hope. All of them are now polls of the probe for the condition the check
+   actually needs, with a ceiling (4s for a hover flip, 6s for a surface, 8s for a cold
+   start) and an explicit named failure on timeout, followed by a 0.3s quiet window.
+   This is where most of the 93 seconds went.
+3. **`static-panel` counted the app's pre-fleet launch layout.** The first layout
+   happens before `PERCH_SCENARIO`'s fleet arrives, at a different slot count and
+   therefore a different panel height. The old code only escaped this by slicing the
+   log from the hover mark; the moment it looked at the whole log it read a hover-time
+   window resize that was really the fleet showing up. The window now starts,
+   deliberately and in a comment, at the settled collapsed layout.
+4. **`hover-row-static` measured from the wrong mark.** It computed `mark2` for exactly
+   this purpose and then used `mark`, so its island-size set spanned the
+   collapse→expand transition.
+5. **`hover-clears` read whichever record the sleep happened to end on.** It now polls
+   for the field to clear, with a 1s ceiling.
+
+`top-pinned` was also tightened from a 12.5pt tolerance to 0.5pt, which is what it
+actually holds to on every fleet — a 12pt allowance would have hidden a real drift.
+
+## What was added
+
+- **A declared shape.** Each scenario names every check it can produce before it runs;
+  anything not reached is printed as a SKIP carrying the reason, and a check that is
+  reported without being declared (or twice) is itself a failure called
+  `check-registry`. The total is now a property of the source: 4×21 + 8 + 4×11 + 4×8 +
+  1 + 2 + 5 = 176, every run. "N checks, 0 failed" finally means something.
+- **`surface-is` and `edge-honoured`.** `PERCH_SURFACE` and `PERCH_FORCE_EDGE` were
+  trusted. If either had silently stopped working, every assertion underneath would
+  have measured the collapsed overview and passed. Four surfaces and four edges now
+  prove the knob took effect before asserting anything about it. This needed two new
+  probe fields, `surface` and `edge` (below).
+- **`eyes-off`**: turning the eyes off must make the collapsed island exactly 22pt
+  shorter (eyeH 14 + eyeGap 8). The only Settings toggle whose effect this suite can
+  measure without clicking anything, and the counterpart to `icon-noop`.
+- **A click scenario** (`cube-opens-card`, `card-holds-open`, `see-all-opens`), gated on
+  Accessibility trust AND on the console being unlocked, with a different SKIP message
+  for each — one says "grant a permission", the other says "unlock the screen".
+- **Failures that name the surface.** Every scenario header carries
+  `edge=… surface=… slots=…`, every detail says what the number means and what breaks
+  when it is wrong, and the run ends with a digest of failures plus the path to the
+  probe logs, which are kept on disk only when something failed.
+
+## Three probe fields added to RailWindow (the only app change)
+
+`surface`, `edge` and `full`. Each one existed to make a check possible rather than to
+make one prettier: `surface` is what lets a click check say "the card opened" instead of
+guessing from a height; `edge` is what lets a placement check know the placement was
+honoured; `full` is the frame the top placement actually welds to. The probe's
+`overflow` was left alone — see the `no-clip` skip above — because fixing it properly
+means composing the stretch per edge, and a wrong number is better replaced by an
+honest gap than by a second guess.
+
+## What remains unverifiable
+
+- **The three click checks have never landed a click.** The console is locked, so they
+  SKIP. Their code paths were exercised by temporarily forcing the gate open: both
+  clicks execute, and both report the drop correctly — but no click has actually
+  arrived, so they are UNVERIFIED, and the See all target (padV above the island's
+  bottom edge, half a 30pt button up) has never been confirmed against a real hit. The
+  cube target is on firmer ground: it is the same point `hover-row-static` validates
+  every run by getting `hoveredSlotID` back from it.
+- **`tools/perch-bezel` cannot run at all behind a lock screen.** `screencapture`
+  photographs the lock screen, so calibration reads one uniform grey as both "island"
+  and "desktop" and every sample becomes a coin flip wearing a verdict. It now refuses
+  with that explanation instead of printing numbers. Its kill path also waits for the
+  process to die now, for the same reason perch-check's does.
+- **Interaction that needs hit rects nothing publishes**: rename, the card's buttons,
+  the right-click menus, and the Settings toggles themselves. The Accessibility API was
+  tried first and is a dead end here — the panel exposes no AX subtree at all
+  (`AXWindows[0]` answers as the application and has no children), so finding a button
+  by its title is not available. Doing this properly means publishing button rects from
+  the views into the probe, which is a real change to view code with its own
+  verification story, and it was deliberately not started at 1am on top of a checker
+  rewrite.
+- The mid-animation weld, which is `perch-bezel`'s job and always was.
+
+111 Swift tests still green after the probe change.

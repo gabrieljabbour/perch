@@ -62,14 +62,53 @@ def reload_live_app():
         _launchctl("bootstrap", "gui/%d" % os.getuid(), PLIST)
 
 
-def kill_scenario_apps():
+def scenario_pids():
+    out = subprocess.run(["pgrep", "-f", re.escape(BINARY)],
+                         capture_output=True, text=True).stdout.split()
+    return [int(pid) for pid in out if pid.isdigit() and int(pid) != os.getpid()]
+
+
+def kill_scenario_apps(timeout=4.0):
+    """Kill scenario instances and WAIT for them to be gone.
+
+    A fixed sleep here was a coin flip: a survivor draws a SECOND island on the
+    same bezel column, and the strobe then photographs whichever one won. Same
+    class of phantom failure perch-check had.
+    """
+    if not scenario_pids():
+        return True
     subprocess.run(["pkill", "-f", re.escape(BINARY)], capture_output=True)
+    deadline = time.time() + timeout
+    while time.time() < deadline:
+        if not scenario_pids():
+            return True
+        time.sleep(0.05)
+    subprocess.run(["pkill", "-9", "-f", re.escape(BINARY)], capture_output=True)
+    time.sleep(0.5)
+    return not scenario_pids()
+
+
+def console_locked():
+    out = subprocess.run(["ioreg", "-n", "Root", "-d1", "-a"],
+                         capture_output=True, text=True).stdout
+    m = re.search(r"CGSSessionScreenIsLocked</key>\s*<(true|false)/>", out)
+    return bool(m and m.group(1) == "true")
 
 
 def require_displays():
     if not displays():
         print("error: no displays visible — the console is locked or headless; "
               "unlock the console to run perch-bezel.", file=sys.stderr)
+        sys.exit(2)
+    # A locked console still reports displays, still lets the app lay out, and
+    # `screencapture` still returns an image — of the LOCK SCREEN. Calibration
+    # then reads one uniform grey as both "island" and "desktop", the threshold
+    # lands between two identical numbers, and every sample is a coin flip
+    # dressed up as a verdict. Refuse instead of reporting nonsense.
+    if console_locked():
+        print("error: the console is LOCKED (CGSSessionScreenIsLocked). "
+              "screencapture would photograph the lock screen, not the island — "
+              "unlock the screen and re-run perch-bezel.", file=sys.stderr)
         sys.exit(2)
 
 STRIP_W = 6          # a column just inside the bezel
@@ -166,8 +205,11 @@ def main():
 
     require_displays()
     unload_live_app()
-    kill_scenario_apps()
-    time.sleep(0.8)
+    if not kill_scenario_apps():
+        print("error: a previous scenario app would not die; two islands on one "
+              "bezel make every sample meaningless.", file=sys.stderr)
+        reload_live_app()
+        return 2
     env = dict(os.environ, PERCH_SCENARIO=args.scenario)
     proc = subprocess.Popen([BINARY], env=env,
                             stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
