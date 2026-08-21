@@ -459,7 +459,9 @@ enum SessionHistoryScanner {
             // stale index no longer points at a transcript get a local fallback
             // from the first user prompt exactly once, then keep it in cache.
             session.title = metadata[session.id]?.title ?? session.title
-                ?? firstClaudePrompt(url).flatMap(SessionPresentation.title(from:))
+                ?? SessionPresentation.bestTitle(from: claudePromptCandidates(url),
+                                                 project: session.project,
+                                                 cwd: session.cwd)
             return session
         }
     }
@@ -512,7 +514,9 @@ enum SessionHistoryScanner {
                     session.summary = native.summary ?? session.summary
                 }
                 if session.title == nil {
-                    session.title = firstCodexPrompt(url).flatMap(SessionPresentation.title(from:))
+                    session.title = SessionPresentation.bestTitle(
+                        from: codexPromptCandidates(url),
+                        project: session.project, cwd: session.cwd)
                 }
                 return session
             }
@@ -549,7 +553,9 @@ enum SessionHistoryScanner {
                 )
             }) else { return nil }
             session.title = nativeTitle ?? session.title
-                ?? firstAmplifierPrompt(eventsURL).flatMap(SessionPresentation.title(from:))
+                ?? SessionPresentation.bestTitle(from: amplifierPromptCandidates(eventsURL),
+                                                 project: session.project,
+                                                 cwd: session.cwd)
             session.summary = nativeSummary ?? session.summary
             return session
         }
@@ -572,26 +578,37 @@ enum SessionHistoryScanner {
         return result
     }
 
-    private static func firstClaudePrompt(_ url: URL) -> String? {
+    /// The user's first few prompts, in order — not just the first one.
+    ///
+    /// The first prompt is frequently not the useful one: Claude Code injects
+    /// `<local-command-caveat>` wrapper text into the user's own turn (it titled two of
+    /// this machine's recent sessions), and a real session often opens with a greeting,
+    /// a slash command, or a pasted stack trace. `TitleQuality` scores these and picks.
+    private static func claudePromptCandidates(_ url: URL) -> [String] {
+        var out: [String] = []
         for record in JSONL.prefix(url) where string(record["type"]) == "user" {
             let message = record["message"] as? [String: Any]
             let text = contentText(message?["content"] ?? record["prompt"])
-            if !text.isEmpty { return text }
+            if !text.isEmpty { out.append(text) }
+            if out.count >= TitleQuality.candidateDepth { break }
         }
-        return nil
+        return out
     }
 
-    private static func firstCodexPrompt(_ url: URL) -> String? {
+    private static func codexPromptCandidates(_ url: URL) -> [String] {
+        var out: [String] = []
         for record in JSONL.prefix(url) {
             guard let payload = record["payload"] as? [String: Any] else { continue }
             let type = string(payload["type"])
-            if type == "user_message", let text = compact(string(payload["message"])) { return text }
-            if type == "message", string(payload["role"]) == "user" {
+            if type == "user_message", let text = compact(string(payload["message"])) {
+                out.append(text)
+            } else if type == "message", string(payload["role"]) == "user" {
                 let text = contentText(payload["content"])
-                if !text.isEmpty { return text }
+                if !text.isEmpty { out.append(text) }
             }
+            if out.count >= TitleQuality.candidateDepth { break }
         }
-        return nil
+        return out
     }
 
     private static func codexIsNativeApp(_ payload: [String: Any]) -> Bool {
@@ -600,12 +617,14 @@ enum SessionHistoryScanner {
         return source == "vscode" || originator.contains("codex desktop")
     }
 
-    private static func firstAmplifierPrompt(_ url: URL) -> String? {
+    private static func amplifierPromptCandidates(_ url: URL) -> [String] {
+        var out: [String] = []
         for record in JSONL.prefix(url) where string(record["event"]) == "prompt:submit" {
             let data = record["data"] as? [String: Any]
-            if let prompt = compact(string(data?["prompt"])) { return prompt }
+            if let prompt = compact(string(data?["prompt"])) { out.append(prompt) }
+            if out.count >= TitleQuality.candidateDepth { break }
         }
-        return nil
+        return out
     }
 
     /// Codex has already done the naming work for its own thread picker. Reading

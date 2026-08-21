@@ -932,3 +932,72 @@ below the cutout line. Black pill against black cutout, flush — it reads as th
 extended downward. So `top` stays an option.
 
 90/90 tests still green (the vertical-edge golden values never moved).
+
+---
+
+# SECTION 15 — Titles that name the session (2026-08-21, night)
+
+Owner asked for better automatic titles. Two defects were visible on their own rail
+and both are now fixed, verified live (`~/Desktop/perch-shots/titles-live.png`):
+
+| was | now |
+|---|---|
+| `<local-command-caveat>Caveat: The messages below were…` | `Do you know what we are working on` |
+| `GabrielJabbour` | `Home folder` |
+
+The first is Claude Code's own wrapper text, injected into the user's turn and taken
+verbatim as the name of the conversation — reproducible in two of the last sixty
+transcripts on this machine. The second is the folder fallback firing for `$HOME`,
+which put the owner's account name on the rail (and into every screenshot).
+
+## The change
+
+Both came from one rule: "the first non-empty prompt IS the title".
+`TitleQuality` replaces it with scoring over the first six prompts, still fully
+deterministic and zero-key (PROJECT.md §4 forbids an LLM in this path):
+
+- **Scaffolding is not the user talking.** `<local-command-caveat>`,
+  `<command-name>`, `<system-reminder>`, `<user-prompt-submit-hook>`, bare
+  `Caveat:` sentences, and bracketed harness notes like `[Request interrupted by user
+  for tool use]` are removed. Crucially, scaffolding is decided by what SURVIVES
+  stripping — an early version answered "scaffolding" for a message that carried a
+  `<system-reminder>` block AND a real sentence, and threw the sentence away with it.
+- **Leading filler is trimmed, not punished.** "hi please go into my computer
+  settings…" is a fine title once "hi" is gone. Penalising the whole prompt for it
+  handed the session to a later, vaguer message — measured, not theorised.
+- **Mid-conversation replies lose heavily.** A prompt starting "yeah", "but",
+  "actually", "wait" describes a correction, not a session. Without this, one session
+  went from "hi do you see the jabbour agency site" to "Yeah, but I'm talking about
+  the website right…", which is worse in every way.
+- **The opening prompt is the default.** A position bonus means a later message must
+  be clearly better, not fractionally better, to take the title. The title should say
+  what the session is FOR, and that is established at the start.
+- Pasted machinery (tracebacks, paths, URLs, diffs) scores down; a leading bare URL is
+  dropped so "https://…  can you look at this" titles as the question.
+- A title that only repeats the folder shown beside it is rejected — it spends the
+  row's one line saying nothing.
+
+## What the audit found, and why it mattered
+
+The change was measured against the owner's real transcripts (60 most recent) rather
+than only unit tests, and that audit is what caught the last three bugs: the
+`[Request interrupted…]` title, the reply-displacement cases, and a length band that
+punished a 20-word opening prompt hard enough for a seven-word aside to beat it. Two
+of those were invisible to the tests I had written first.
+
+Also fixed by my own tests before it shipped: scoring ran on the 48-character
+TRUNCATED title, which hid the very evidence the score looks for — a Python traceback
+beat a plain sentence because everything identifying it as a traceback had been
+chopped off the end. Scoring now runs on the full cleaned text and truncation only on
+the winner.
+
+104/104 Swift tests (14 new in `TitleQualityTests`, every case drawn from a real
+transcript or a title that really appeared on the island).
+
+## Not done here
+
+The SUMMARY line (the second line of each row) still comes from the emitter and is
+only cleaned, not reconsidered. Improving it means changing what the adapters report —
+"the last thing the model said" is often not "what this session is doing" — and that
+is an adapter change with its own verification story. Left for a separate pass rather
+than half-done.

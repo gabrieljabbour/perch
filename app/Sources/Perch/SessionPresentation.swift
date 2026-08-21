@@ -123,12 +123,26 @@ enum SessionPresentation {
 
     static func projectName(project: String, cwd: String) -> String {
         let reported = project.trimmingCharacters(in: .whitespacesAndNewlines)
-        if !reported.isEmpty {
+        if !reported.isEmpty, !isHomeLeaf(reported) {
             let leaf = URL(fileURLWithPath: reported).lastPathComponent
             return leaf.isEmpty ? reported : leaf
         }
+        // A session started in $HOME must not be named after the account. The owner's
+        // rail showed "GabrielJabbour" as a session title, which says nothing about the
+        // session and quietly puts their name on screen in every screenshot.
+        if isHomeLeaf(cwd) || isHomeLeaf(reported) { return "Home folder" }
         let leaf = URL(fileURLWithPath: cwd).lastPathComponent
         return leaf.isEmpty ? "Untitled session" : leaf
+    }
+
+    /// True when the path IS the home directory (not merely inside it).
+    private static func isHomeLeaf(_ path: String) -> Bool {
+        let home = FileManager.default.homeDirectoryForCurrentUser.path
+        let trimmed = path.trimmingCharacters(in: .whitespacesAndNewlines)
+        if trimmed == home || trimmed == "~" { return true }
+        // Some emitters report only the leaf, so compare that too — an account name is
+        // never a useful project name.
+        return !trimmed.isEmpty && trimmed == URL(fileURLWithPath: home).lastPathComponent
     }
 
     static func compactPath(_ cwd: String) -> String {
@@ -157,12 +171,29 @@ enum SessionPresentation {
     }
 
     /// A compact deterministic title for tools that have not generated one of
-    /// their own. This deliberately uses only the user's first prompt; it makes
-    /// no network request and never claims to understand later work.
+    /// their own. Still no network request, and still no claim to understand later
+    /// work — but no longer "whatever the first prompt happened to be".
     static func title(from raw: String) -> String? {
-        let clean = cleanedSummary(raw)
+        let clean = cleanedSummary(TitleQuality.stripScaffolding(raw))
         guard !clean.isEmpty, !isGenericSummary(clean) else { return nil }
         return limited(clean, to: 48)
+    }
+
+    /// The best title among the user's first few prompts.
+    ///
+    /// Scoring rather than first-non-empty is what keeps harness wrapper text, bare
+    /// greetings, pasted stack traces and "continue" out of the rail — every one of
+    /// which has been the visible name of a real session on the owner's machine.
+    static func bestTitle(from prompts: [String], project: String, cwd: String) -> String? {
+        TitleQuality.bestTitle(
+            from: prompts,
+            projectName: projectName(project: project, cwd: cwd),
+            clean: { raw in
+                let clean = cleanedSummary(raw)
+                guard !clean.isEmpty, !isGenericSummary(clean) else { return nil }
+                return clean
+            },
+            limit: { limited($0, to: 48) })
     }
 
     /// Deterministic cleanup for summaries sourced from terminal transcripts.
