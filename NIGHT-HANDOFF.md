@@ -58,7 +58,18 @@ then finish the job from its brief: deterministic check count, no flakes, shorte
 runtime, dead checks removed, failures that name the surface, and real click coverage
 gated on `AXIsProcessTrusted()`.
 
-### D. If time remains, in value order
+### D. Known bug, found by review after committing — FIX THIS FIRST
+
+The focused-terminal marker in `TileView` is `.overlay(alignment: .leading)` with
+`offset(x: -5)`, i.e. always to the LEFT of the cube. That is correct on the right
+edge and wrong everywhere else: on the left edge it points into the bezel, and on the
+top/bottom edges the cubes are in a ROW, so a left-hand bar sits between two cubes and
+reads as belonging to the wrong one. It needs the same treatment as
+`RailView.leanOffset(edge)` — the marker belongs on the cube's INBOARD side, which is
+a function of the placement. `TileView` does not currently know the edge, so pass it
+in. Then photograph it on the top edge, which is where it is most obviously wrong.
+
+### E. If time remains, in value order
 
 1. Run `tools/perch-dev install` (step A above) and confirm the live rail shows real
    commands in summaries.
