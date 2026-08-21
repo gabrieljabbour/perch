@@ -1814,3 +1814,50 @@ Fixed properly rather than worked around: `focusedSlotID` now emits its own
 difference between diagnosing this in two minutes and two hours.
 
 139 Swift tests, 176 checks.
+
+## The marker only moved when you hovered — and the poll was not the cause (2026-08-21)
+
+Owner: *"the underline only moves when i hover over perch after i have done a switch."*
+
+I assumed the cause was cadence — nothing re-asked the terminal unless you hovered — and
+built adaptive polling for it. The polling was necessary but it was **not** the bug, and
+tracing found the real one:
+
+**The tty→session mapping had two inputs and only one of them retriggered it.**
+`syncFocusedSlot()` ran from the `focusedTTY` sink and from hover-enter. So when the
+focused tty resolved BEFORE the matching session appeared in the registry — which is the
+normal case for a session whose handle was just written, or any session Perch learned
+about a moment later — the join returned nothing, and since the tty never changed again,
+nothing ever recomputed it. Hovering was the only other trigger, which is exactly what
+the owner observed.
+
+It now also recomputes when `slots` change. Two tests pin it: a session that appears on
+an already-focused tty, and a handle filled in after the fact.
+
+**Measured: the marker follows a real tab switch in 0.2s with the cursor nowhere near
+the island** (previously: never, until you hovered).
+
+### The polling, and what it costs
+
+No notification exists for a tab switch inside an already-frontmost terminal, so noticing
+one requires asking. Asking costs ~18.5ms warm (42ms cold — the compiled script is now
+cached and reused on a serial queue, since `NSAppleScript` is not thread-safe).
+
+A fixed 1s poll would have cost ~1.9% of a core all day. Instead the cadence follows what
+the user is doing: **1s for fifteen seconds after any change, then 5s** — and nothing at
+all when the frontmost app is not a terminal Perch can ask, or the display is asleep. By
+arithmetic that is ~1.9% during a burst of tab switching and ~0.4% at rest.
+
+I tried to A/B that resting cost on the live app (Finder frontmost = poll off vs Terminal
+= poll on) and got −3%, i.e. **noise larger than the signal** — this repo lives in iCloud
+and sync churn dominates a 35s window. So the 0.4% is arithmetic from a measured
+per-query cost, not a measured delta, and it is stated that way rather than dressed up.
+
+### Also fixed: a diagnosis that took three attempts because the app was opaque
+
+The first test said "not within 6s" (probe only written on relayout — a focus change moves
+no geometry). The second said polling worked but the marker still lagged. Only tracing the
+app's own answers showed the query was right and the mapping was stale. `focusedSlotID`
+now emits its own `focus-target` probe record, so the next person sees this in one step.
+
+141 Swift tests, 176 checks.

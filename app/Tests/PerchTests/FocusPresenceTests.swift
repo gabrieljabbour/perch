@@ -183,3 +183,46 @@ final class FocusFreshnessTests: XCTestCase {
                        "a zero max age must not be treated as 'cache forever'")
     }
 }
+
+/// The mapping has TWO inputs, and both must retrigger it.
+///
+/// The bug this pins: the tty→session join was recomputed only when the focused tty
+/// changed. A session that appeared, or had its handle filled in, a moment AFTER the tty
+/// was resolved never got the marker — and since the tty never changed again, it never
+/// would. It looked exactly like "the underline only moves when I hover", because
+/// hovering was the one other thing that recomputed it.
+final class FocusMappingInputsTests: XCTestCase {
+    private func slot(_ id: String, tty: String?) -> Slot {
+        var handleJSON: [String: Any] = ["kind": "apple-terminal"]
+        if let tty { handleJSON["tty"] = tty }
+        let data = try! JSONSerialization.data(withJSONObject: handleJSON)
+        let handle = try! JSONDecoder().decode(Handle.self, from: data)
+        var file = SessionFile(session: id, event: .working)
+        file.ts = ISODate.now()
+        file.handle = handle
+        return Slot(id: id, file: file)
+    }
+
+    /// Same tty throughout; only the SLOTS change. The answer must change with them.
+    func testTheAnswerFollowsANewSessionOnAnAlreadyFocusedTTY() {
+        let tty = "/dev/ttys010"
+        XCTAssertNil(FocusPresence.focusedSlot(tty: tty, nativeID: nil,
+                                               slots: [slot("other", tty: "/dev/ttys009")]),
+                     "nothing claims that tty yet")
+        XCTAssertEqual(FocusPresence.focusedSlot(tty: tty, nativeID: nil,
+                                                slots: [slot("other", tty: "/dev/ttys009"),
+                                                        slot("arrived", tty: tty)]),
+                       "arrived",
+                       "the session appeared after the tty was resolved and must be found")
+    }
+
+    /// The emitter fills a handle in later — a session can exist with no tty at all
+    /// before its first hook fires with one.
+    func testTheAnswerFollowsAHandleBeingFilledIn() {
+        let tty = "/dev/ttys011"
+        XCTAssertNil(FocusPresence.focusedSlot(tty: tty, nativeID: nil,
+                                               slots: [slot("late", tty: nil)]))
+        XCTAssertEqual(FocusPresence.focusedSlot(tty: tty, nativeID: nil,
+                                                slots: [slot("late", tty: tty)]), "late")
+    }
+}

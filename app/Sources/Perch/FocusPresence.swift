@@ -60,6 +60,17 @@ final class FocusPresence: ObservableObject {
 
     private var cachedAt: Date?
     private var cancellables: [Any] = []
+    private var pollTimer: Timer?
+    /// When the answer last CHANGED. Recency of change, not of asking — a burst of tab
+    /// switching keeps this fresh, sitting still does not.
+    private var lastChangeAt = Date.distantPast
+
+    /// Ask this often just after something changed…
+    private static let activeInterval: TimeInterval = 1.0
+    /// …and this often once nothing has changed for a while.
+    private static let restingInterval: TimeInterval = 5.0
+    /// How long a change keeps the fast cadence.
+    private static let activeWindow: TimeInterval = 15
     /// Results are good for two seconds. Long enough that a hover and an activation
     /// arriving together cost one Apple Event, short enough that a stale marker cannot
     /// survive a tab switch the user then looks at.
@@ -73,10 +84,57 @@ final class FocusPresence: ObservableObject {
             forName: NSWorkspace.didActivateApplicationNotification,
             object: nil, queue: .main
         ) { [weak self] _ in
-            Task { @MainActor [weak self] in self?.refresh(force: true) }
+            Task { @MainActor [weak self] in
+                guard let self else { return }
+                self.lastChangeAt = Date()      // switching apps is a change
+                self.refresh(force: true)
+                self.schedulePoll()             // and may start or stop the polling
+            }
         }
         cancellables.append(token)
         refresh(force: true)
+        schedulePoll()
+    }
+
+    /// Watching for TAB switches, which no notification reports.
+    ///
+    /// Switching tabs inside an already-frontmost terminal fires no activation event —
+    /// there is no free signal for it anywhere in macOS that does not cost a permission
+    /// prompt (see the class note). So this asks, on a cadence that follows what the
+    /// user is doing: ~1s for fifteen seconds after any change, then ~5s while nothing
+    /// is changing. A query is ~18ms, so that is roughly 1.8% of one core while you are
+    /// actively moving between tabs and 0.4% while you sit still — and NOTHING when the
+    /// frontmost app is not a terminal Perch can ask, or the display is asleep.
+    ///
+    /// A fixed 1s poll would have cost that 1.8% all day; a fixed 5s one would have felt
+    /// broken. Non-repeating timers, rescheduled each time, are what make it adaptive.
+    private func schedulePoll() {
+        pollTimer?.invalidate()
+        pollTimer = nil
+        guard pollingIsWorthIt else { return }
+        let interval = Date().timeIntervalSince(lastChangeAt) < Self.activeWindow
+            ? Self.activeInterval : Self.restingInterval
+        pollTimer = Timer.scheduledTimer(withTimeInterval: interval, repeats: false) {
+            [weak self] _ in
+            Task { @MainActor [weak self] in
+                guard let self else { return }
+                self.refresh(force: true)
+                self.schedulePoll()
+            }
+        }
+    }
+
+    /// True only when asking could tell us something and somebody could see the answer.
+    private var pollingIsWorthIt: Bool {
+        guard CGDisplayIsAsleep(CGMainDisplayID()) == 0 else { return false }
+        guard let bundleID = NSWorkspace.shared.frontmostApplication?.bundleIdentifier,
+              Self.queries[bundleID] != nil else { return false }
+        return Self.canAutomate(bundleID: bundleID)
+    }
+
+    /// Stopped with the screens; restarted on wake. See RailWindow.setUIPolling.
+    func setPolling(_ on: Bool) {
+        if on { schedulePoll() } else { pollTimer?.invalidate(); pollTimer = nil }
     }
 
     /// Called while the user is looking at the rail. Cheap by design: it re-uses a
@@ -119,6 +177,7 @@ final class FocusPresence: ObservableObject {
             let answer = FocusPresence.runScript(script)
             await MainActor.run { [weak self] in
                 guard let self else { return }
+                let previous = self.focusedTTY
                 if let tty = answer, !tty.isEmpty {
                     // A tmux client attached to that tty means the user is looking at a
                     // PANE, not at the shell the emulator reports. Resolve one level
@@ -130,6 +189,9 @@ final class FocusPresence: ObservableObject {
                 } else {
                     self.clear(.unknown)
                 }
+                // A burst of tab switching keeps the fast cadence alive; sitting still
+                // lets it fall back on its own.
+                if self.focusedTTY != previous { self.lastChangeAt = Date() }
             }
         }
     }
@@ -158,15 +220,38 @@ final class FocusPresence: ObservableObject {
         return status == noErr
     }
 
+    /// Compiled once per script and reused.
+    ///
+    /// Measured in the app: the first query costs ~42ms and warm ones ~18ms, and
+    /// compiling the source is a chunk of that first number. NSAppleScript is not
+    /// thread-safe, so the cache and every execution live on one serial queue.
+    /// Both are `nonisolated(unsafe)` because the serial queue below IS the
+    /// synchronisation: every read and write happens inside `scriptQueue.sync`, which is
+    /// also what keeps the not-thread-safe NSAppleScript instances safe. Marking them
+    /// main-actor would put an Apple Event round trip back on the main thread, which is
+    /// the one place it must never run.
+    nonisolated(unsafe) private static let scriptQueue =
+        DispatchQueue(label: "com.perch.focus.applescript")
+    nonisolated(unsafe) private static var compiled: [String: NSAppleScript] = [:]
+
     nonisolated static func runScript(_ source: String) -> String? {
-        // `with timeout` inside the script AND a short NSAppleScript run: the inner
-        // timeout bounds the guest app, the outer thread bounds us.
-        let guarded = "with timeout of 2 seconds\n\(source)\nend timeout"
-        guard let script = NSAppleScript(source: guarded) else { return nil }
-        var error: NSDictionary?
-        let result = script.executeAndReturnError(&error)
-        if error != nil { return nil }
-        return result.stringValue
+        scriptQueue.sync {
+            // `with timeout` inside the script AND a bounded caller: the inner timeout
+            // bounds the guest app, the queue keeps us off the main thread.
+            let guarded = "with timeout of 2 seconds\n\(source)\nend timeout"
+            let script: NSAppleScript
+            if let cached = compiled[guarded] {
+                script = cached
+            } else {
+                guard let fresh = NSAppleScript(source: guarded) else { return nil }
+                compiled[guarded] = fresh
+                script = fresh
+            }
+            var error: NSDictionary?
+            let result = script.executeAndReturnError(&error)
+            if error != nil { return nil }
+            return result.stringValue
+        }
     }
 
     /// The active pane's tty inside a tmux client attached to `clientTTY`, or nil.

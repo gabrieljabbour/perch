@@ -935,6 +935,13 @@ final class RailWindow {
                 guard let self, let store = self.store else { return }
                 self.eyes.poke()
                 self.eyes.dilated = !store.attentionQueue.isEmpty
+                // The tty->session mapping depends on BOTH sides. It used to be
+                // recomputed only when the focused tty changed, so a session that
+                // appeared (or had its handle filled in) a moment AFTER the tty was
+                // resolved never got the marker — and since the tty never changed
+                // again, it never would. That is what made the marker look stuck on the
+                // previous session until the cursor visited the rail.
+                self.syncFocusedSlot()
                 self.relayout()
             }
             .store(in: &cancellables)
@@ -1498,6 +1505,7 @@ final class RailWindow {
             hoverTimer?.invalidate()
             hoverTimer = nil
             eyes.stop()
+            focus.setPolling(false)
             return
         }
         if hoverTimer == nil {
@@ -1506,6 +1514,7 @@ final class RailWindow {
                 Task { @MainActor [weak self] in self?.pollHover() }
             }
         }
+        focus.setPolling(true)
         syncEyes()
     }
 
