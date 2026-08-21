@@ -95,6 +95,11 @@ final class EyeModel: ObservableObject {
     }
 
     private func pollCursor() {
+        // Cheap early exit BEFORE any work: with the display asleep there is no cursor
+        // to track and no pupil anyone could see. RailWindow stops this timer on
+        // screensDidSleep, but a sleep that races the timer would otherwise still pay
+        // for a frame's worth of work.
+        if CGDisplayIsAsleep(CGMainDisplayID()) != 0 { return }
         if allQuietProvider?() == true {
             if Date().timeIntervalSince(quietSince) > 300, !asleep {
                 asleep = true
@@ -981,6 +986,33 @@ final class RailWindow {
             .sink { [weak self] _ in self?.probe("hover-target") }
             .store(in: &cancellables)
 
+        // NOTHING TO POLL WITH THE SCREEN OFF.
+        //
+        // Measured on this machine before this existed: 6.4% of one core with the
+        // display asleep and the cursor parked away — a hover poll at 15Hz looking for
+        // a cursor nobody can move, plus the eye model's three timers animating a face
+        // nobody can see. For a widget whose whole pitch is being calm on a laptop
+        // bezel, that is a bug even though nothing looks wrong.
+        //
+        // Session sensing is NOT paused: sessions keep changing state while the screen
+        // is off, and the rail must be truthful the instant it comes back.
+        let workspace = NSWorkspace.shared.notificationCenter
+        workspace.addObserver(forName: NSWorkspace.screensDidSleepNotification,
+                              object: nil, queue: .main) { [weak self] _ in
+            Task { @MainActor [weak self] in self?.setUIPolling(false) }
+        }
+        workspace.addObserver(forName: NSWorkspace.screensDidWakeNotification,
+                              object: nil, queue: .main) { [weak self] _ in
+            Task { @MainActor [weak self] in
+                guard let self else { return }
+                self.setUIPolling(true)
+                // The history scan is skipped while the screen is off, so catch up NOW
+                // rather than up to a minute later — the rail must be truthful the
+                // instant the user can see it.
+                self.history.refresh()
+            }
+        }
+
         NotificationCenter.default.addObserver(
             forName: NSApplication.didChangeScreenParametersNotification,
             object: nil, queue: .main
@@ -993,6 +1025,10 @@ final class RailWindow {
         }
         maybeShowWelcome()
         maybeOpenSurfaceForVerification()
+        // The sleep/wake NOTIFICATIONS only fire on a transition, so a Perch that
+        // launches (or is reinstalled) while the display is already asleep would poll
+        // at 15Hz until the user came back. Ask the display directly at startup.
+        if CGDisplayIsAsleep(CGMainDisplayID()) != 0 { setUIPolling(false) }
         relayout()
     }
 
@@ -1353,6 +1389,26 @@ final class RailWindow {
                                            nativeID: focus.focusedNativeID,
                                            slots: store.slots)
         if store.focusedSlotID != id { store.focusedSlotID = id }
+    }
+
+    /// Stops or restarts the two things that only matter while somebody can see the
+    /// screen: the 15Hz hover poll and the face.
+    ///
+    /// Idempotent, and safe to call before either exists.
+    private func setUIPolling(_ on: Bool) {
+        guard on else {
+            hoverTimer?.invalidate()
+            hoverTimer = nil
+            eyes.stop()
+            return
+        }
+        if hoverTimer == nil {
+            hoverTimer = Timer.scheduledTimer(withTimeInterval: 1.0 / 15.0,
+                                              repeats: true) { [weak self] _ in
+                Task { @MainActor [weak self] in self?.pollHover() }
+            }
+        }
+        syncEyes()
     }
 
     /// Idempotent: `EyeModel.start()` already guards against double-starting, and

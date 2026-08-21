@@ -1421,3 +1421,51 @@ rather than a throwaway.
 
 127/127 Swift tests. `perch-check` could not run again — the display is asleep, so the
 morning watcher carries it.
+
+## Idle cost: 6.40% of a core, measured, then 2.26% (2026-08-21)
+
+I claimed "no new timers, zero idle cost" when building the focus marker. Then I
+measured the whole app instead of just my change, and the claim was true of my change
+and irrelevant to the app: **Perch was burning 6.40% of one core with the display
+asleep and the cursor parked away.** For a widget whose entire pitch is being calm on a
+laptop bezel, that is a bug even though nothing looks wrong.
+
+Measured properly — `ps %cpu` is a lifetime average and reads ~2%, which is how this
+hid; the honest number comes from sampling cumulative CPU time over a 90-120s window.
+Then a sampling profiler said where it went, rather than me guessing.
+
+| change | idle CPU (screen asleep) |
+|---|---|
+| before | **6.40%** |
+| pause the 15Hz hover poll and the eye model while the screens sleep | 4.20% |
+| memoise `allRecords` | 3.53% |
+| skip the 60s transcript scan while the screens sleep | **2.26%** |
+
+Three findings, each from the profiler rather than intuition:
+
+1. **The polls ran with the screen off.** A 15Hz hover poll looking for a cursor nobody
+   can move, and the eye model's three timers animating a face nobody can see. Now
+   paused on `screensDidSleep` and restarted on wake — plus a direct
+   `CGDisplayIsAsleep` check at startup, because the notification only fires on a
+   TRANSITION and a Perch launched while the display was already asleep would poll
+   anyway. (That last detail cost a measurement: the first re-test only showed 6.40 →
+   5.43% because of it.)
+2. **`allRecords` was the busiest frame in an idle process.** It rebuilds a record per
+   remembered session — 275 here, with ISO date parsing — and is called from the rail,
+   the roster, the library, the card, the surface measurement and twice inside its own
+   file, several times a second, for inputs that change once a second at most. Now
+   memoised on a key covering entries, live slot state, and the pin set. The pin is in
+   the key deliberately: a cache that ignored it would leave the violet frame on the
+   wrong cube.
+3. **The 60s transcript scan ran with the screen off**, and it walks every transcript on
+   the machine. Now skipped while asleep, with an immediate `refresh()` on wake so the
+   rail is truthful the instant it is visible. Live session STATE is unaffected — that
+   comes from the registry, not from the scan.
+
+**Still 2.26%, and not chased further tonight.** The remaining cost is the 1Hz registry
+scan and its Combine fan-out. Throttling that while asleep would likely halve it again,
+but it is the path that keeps session state current, and I could not verify a
+freshness-on-wake regression with the screen off. Left as a measured, named target
+rather than an unverified optimisation.
+
+Nothing here changes behaviour while the screen is on. 127/127 Swift tests.

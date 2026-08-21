@@ -1,3 +1,4 @@
+import CoreGraphics
 import Foundation
 import Combine
 import SQLite3
@@ -102,7 +103,7 @@ final class SessionHistoryStore: ObservableObject {
         } else {
             refresh()
             timer = Timer.scheduledTimer(withTimeInterval: 60, repeats: true) { [weak self] _ in
-                Task { @MainActor [weak self] in self?.refresh() }
+                Task { @MainActor [weak self] in self?.refreshIfVisible() }
             }
         }
     }
@@ -118,7 +119,48 @@ final class SessionHistoryStore: ObservableObject {
         publishAndSave()
     }
 
+    /// Memoised, because this is the app's idle cost.
+    ///
+    /// Measured with a sampling profiler on an idle Perch: `allRecords` and the ISO
+    /// date parsing under it were the busiest frames in the process, at 4.2% of a core
+    /// with the screen ASLEEP. It rebuilds a record per remembered session — 275 of
+    /// them on this machine — and it is called from the rail, the roster, the library,
+    /// the card, the surface measurement and twice inside this file, several times per
+    /// second, for inputs that change once a second at most.
+    ///
+    /// The key is everything the result depends on: which sessions exist, the live
+    /// slots' identity and state, and the pin set. `now` is deliberately absent — it
+    /// is not an input to this function, and including it would defeat the cache.
     func allRecords(liveSlots: [Slot]) -> [SessionRecord] {
+        let key = Self.recordsKey(entries: entries, liveSlots: liveSlots)
+        if let cached = recordsCache, cached.key == key { return cached.records }
+        let records = computeAllRecords(liveSlots: liveSlots)
+        recordsCache = (key, records)
+        return records
+    }
+
+    private var recordsCache: (key: String, records: [SessionRecord])?
+
+    /// Cheap, order-sensitive fingerprint. Deliberately includes the pinned set: a pin
+    /// changes a record, and a cache that ignored it would leave the violet frame on
+    /// the wrong cube until something else happened to invalidate.
+    private static func recordsKey(entries: [HistoricalSession],
+                                   liveSlots: [Slot]) -> String {
+        var parts: [String] = ["e\(entries.count)"]
+        for item in entries {
+            parts.append(item.id)
+            parts.append(String(item.lastActivity.timeIntervalSince1970))
+        }
+        for slot in liveSlots {
+            parts.append(slot.id)
+            parts.append(slot.file?.event.rawValue ?? "-")
+            parts.append(slot.file?.ts ?? "-")
+            parts.append(Prefs.shared.isPinned(sessionID: slot.id) ? "p" : "u")
+        }
+        return parts.joined(separator: "\u{1F}")
+    }
+
+    private func computeAllRecords(liveSlots: [Slot]) -> [SessionRecord] {
         let live = Dictionary(uniqueKeysWithValues: liveSlots.map { ($0.id, $0) })
         var records = entries.map { item in
             SessionRecord(history: item, liveSlot: live[item.id],
@@ -226,6 +268,18 @@ final class SessionHistoryStore: ObservableObject {
         }.prefix(3)
         records.append(contentsOf: recentClosed)
         return records
+    }
+
+    /// The periodic scan, skipped while the display is asleep.
+    ///
+    /// A full scan walks every transcript the machine has — 275 sessions here — and the
+    /// profiler put it at the top of an IDLE Perch's cost. Nothing it produces can be
+    /// seen with the screen off, and `RailWindow` calls `refresh()` outright on wake, so
+    /// the rail is current the moment it is visible again. Live session STATE is
+    /// unaffected: that comes from the registry, not from here.
+    func refreshIfVisible() {
+        guard CGDisplayIsAsleep(CGMainDisplayID()) == 0 else { return }
+        refresh()
     }
 
     func refresh() {
