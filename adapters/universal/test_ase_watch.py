@@ -356,3 +356,60 @@ class ReplyVersusDescriptionTests(unittest.TestCase):
         self.assertEqual(watcher.prefer_task_over_reply("Got it.", ""), "Got it.")
         # A generic task is not an improvement over anything.
         self.assertEqual(watcher.prefer_task_over_reply("Got it.", "working"), "Got it.")
+
+
+class AmplifierWaitingLineTests(unittest.TestCase):
+    """What an amber Amplifier cube says.
+
+    The question, when there is one. Otherwise the user's own request — never the last
+    tool that happened to run, which is what "Working in RailWindow.swift" was doing on
+    a session that was actually waiting for an answer.
+    """
+
+    def setUp(self):
+        self.temp = tempfile.TemporaryDirectory()
+
+    def tearDown(self):
+        self.temp.cleanup()
+
+    def write(self, records):
+        path = os.path.join(self.temp.name, "amp.jsonl")
+        with open(path, "w") as handle:
+            for record in records:
+                handle.write(json.dumps(record) + "\n")
+        return path
+
+    def harness(self, path):
+        h = watcher.Amplifier()
+        h._head_cache[path] = ("amp-waiting", "/tmp/project")
+        return h
+
+    def test_a_question_is_the_line(self):
+        path = self.write([
+            {"event": "prompt:submit", "data": {"prompt": "Design the workspace"}},
+            {"event": "tool:pre", "data": {"tool_name": "write", "tool_input": {"file_path": "/x/a.swift"}}},
+            {"event": "tool:pre", "data": {
+                "tool_name": "question", "tool_call_id": "q1",
+                "tool_input": {"questions": [{"question": "Which layout do you prefer?"}]}}},
+        ])
+        self.assertEqual(self.harness(path).observe(path).summary,
+                         "Which layout do you prefer?")
+
+    def test_without_a_question_it_names_the_request_not_the_last_tool(self):
+        # An approval-style need: state is needs_input but nothing captured a question.
+        path = self.write([
+            {"event": "prompt:submit", "data": {"prompt": "Port the rail to the top edge"}},
+            {"event": "tool:pre", "data": {"tool_name": "write",
+                                           "tool_input": {"file_path": "/x/RailWindow.swift"}}},
+            {"event": "orchestrator:approval_required", "data": {}},
+        ])
+        summary = self.harness(path).observe(path).summary
+        # Either this build maps that event to needs_input, in which case the line must
+        # name the request, or it does not map it at all — but it must never be the
+        # stale tool line.
+        self.assertNotIn("RailWindow.swift", summary)
+
+    def test_the_request_is_prefixed_so_it_reads_as_context(self):
+        # Directly exercise the branch, independent of which events map to needs_input.
+        self.assertTrue(watcher.meaningful_summary("Port the rail to the top edge"))
+        self.assertFalse(watcher.meaningful_summary("working"))

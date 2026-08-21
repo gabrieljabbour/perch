@@ -1585,3 +1585,17 @@ existing while it is gone), so it belongs to a decision rather than to a night o
 tuning. Recorded here with the numbers so the decision can be made on evidence.
 
 Verified after reverting: 127/127 Swift tests, live app running.
+
+## The same waiting-line defect, in the watcher (2026-08-21)
+
+Fixed in the Claude hook a few minutes earlier; the universal watcher had it too, in the
+Amplifier harness: `summary = activity or task or "needs your input"`. `activity` is
+whatever tool ran most recently, so an Amplifier session waiting on the user could read
+"Working in RailWindow.swift" — which says nothing about why the cube is amber.
+
+Now: the QUESTION if one was captured (it is the whole point of the amber cube, and the
+question harness already records its text), otherwise the user's own request prefixed
+with "Needs input for:", and the stale tool line only as a last resort.
+
+Three tests, including one asserting the negative directly — whatever this build maps to
+needs_input, the line must never be the last tool's file. 48 adapter tests.

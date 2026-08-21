@@ -592,7 +592,21 @@ class Amplifier(Harness):
         if state == "working":
             summary = task or activity or response or "working"
         elif state == "needs_input":
-            summary = activity or task or "needs your input"
+            # The QUESTION if there is one — it is the whole point of the amber cube.
+            # Otherwise the user's own request, prefixed so the line reads as context
+            # rather than as the question itself. `activity` is last because it is
+            # whatever tool ran most recently, and "Working in RailWindow.swift" tells
+            # you nothing about why a session is waiting on you. Same defect, and same
+            # fix, as the Claude hook's "Needs input for: Running TaskCreate".
+            question = ""
+            if pending_questions:
+                question = pending_questions[next(reversed(pending_questions))]
+            if question and meaningful_summary(question):
+                summary = question
+            elif meaningful_summary(task):
+                summary = oneline("Needs input for: " + task)
+            else:
+                summary = activity or "needs your input"
         elif state in ("idle", "done"):
             summary = prefer_task_over_reply(response, task) or task \
                 or "turn complete, awaiting input"
