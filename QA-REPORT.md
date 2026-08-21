@@ -1624,3 +1624,30 @@ layer up.
 
 All 32 now survive. Kept as two permanent tests: no transcript can crash a harness, and
 `jsonl` skips non-object records. 50 adapter tests.
+
+## Fuzzing the in-app scanner — and a test that proved nothing (2026-08-21)
+
+Same treatment applied to `SessionHistoryScanner`, where the stakes are higher than the
+watcher: a crash there takes the island down with it, rather than being restarted by
+launchd.
+
+**The first version of this test was worthless, and the positive control is what said
+so.** It wrote hostile transcripts to invented paths — `session-3.jsonl`,
+`proj3/events.jsonl` — and the scanner skipped every one of them, because Claude
+requires `projects/<encoded-cwd>/<UUID>.jsonl`, Codex requires a `rollout-*.jsonl` whose
+FIRST record is a `session_meta`, and Amplifier requires a `<UUID>/metadata.json` beside
+its `events.jsonl`. Four green tests in 27ms, all vacuous. I only caught it because I
+added a control asserting the scanner reads a VALID synthetic transcript, and that
+control failed.
+
+That is now permanent, and so is a non-empty assertion inside the fuzz itself: if the
+layouts ever drift, the test fails loudly instead of passing on an empty scan.
+
+With the real layouts (runtime 27ms → 232ms, which is itself the evidence it is now
+doing the work): 12 hostile shapes across three harnesses, plus a valid Codex head with
+a hostile body and a valid Amplifier `metadata.json` with a hostile `events.jsonl`, plus
+a corrupt SQLite database, an absent home, and a symlink loop. **All survive**, and
+everything returned is well-formed: no empty ids, no NUL bytes in ids or titles, bounded
+title and summary lengths.
+
+A confirmation rather than a bug find — but a real one this time. 132 Swift tests.
