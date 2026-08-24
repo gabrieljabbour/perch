@@ -31,8 +31,9 @@ make decisions, or continuously stream their output.
 ## Install from GitHub
 
 ```bash
-git clone https://github.com/gabrieljabbour/perch.git
+git clone https://github.com/tushy123/perch.git
 cd perch
+git checkout fix/adaptive-sizing
 tools/perch-dev install
 ```
 
@@ -46,6 +47,22 @@ tools/perch-dev status      # installation and live-session summary
 
 The running setup is independent of this repository's location, and build output
 lives in `~/Library/Caches/Perch/build`, not inside the cloned repository.
+
+## Updating
+
+```bash
+cd perch
+git pull
+tools/perch-dev install
+```
+
+`install` is the update command as well as the install one: it rebuilds the app,
+refreshes the copies of the hook and watcher in `~/.agents/bin`, and restarts both
+LaunchAgents. **Use it rather than `run`** after pulling — `run` restarts only the
+app, so a changed adapter would keep running the old copy until the next login.
+
+Nothing needs uninstalling first, and your preferences, session history and manual
+titles all live outside the repository, so they survive an update untouched.
 
 ## Your first session
 
