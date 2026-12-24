@@ -1,0 +1,5 @@
+// node title.js assetsDir out.png
+const {chromium}=require('playwright'),fs=require('fs');(async()=>{const [,,a,o]=process.argv;const b=await chromium.launch();const p=await b.newPage({viewport:{width:1920,height:1080}});
+await p.setContent(`<style>@font-face{font-family:Inter;src:url(data:font/woff2;base64,${fs.readFileSync(a+'/inter-latin-wght-normal.woff2').toString('base64')}) format("woff2");font-weight:100 900}body{margin:0;font-family:Inter;color:#f4f5f7}
+.t{position:absolute;left:1010px;top:425px;font-size:138px;font-weight:600;letter-spacing:-6px;white-space:nowrap}.s{position:absolute;left:1018px;top:600px;font-size:38px;font-weight:400;color:#a9b0bd;letter-spacing:-.4px}.c{position:absolute;left:0;right:0;bottom:44px;text-align:center;font-size:23px;color:#858b96}</style><div class=t>iPhone 20</div><div class=s>Glass, all the way around.</div><div class=c>Fan-made concept based on unconfirmed leaks. Not affiliated with or endorsed by Apple.</div>`);
+await p.evaluate(()=>document.fonts.ready);await p.screenshot({path:o,omitBackground:true});await b.close()})()
