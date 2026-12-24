@@ -242,15 +242,15 @@ def s6():
     p1=cushion("pil",44,44,17,fabric("rust",(.50,.145,.05),9,.9,.6,.4),(0,0,0),r=8.,crown=0,res=1.4,puff=.72); p1.matrix_world=Matrix.Translation((40,26,25))@Matrix.Rotation(R(-14),4,'Z')@Matrix.Rotation(R(66),4,'X')
     p2=cushion("pil",40,40,16,fabric("teal",(.045,.10,.105),9,.9,.6,.4),(0,0,0),r=8.,crown=0,res=1.6,puff=.72); p2.matrix_world=Matrix.Translation((-30,29,23))@Matrix.Rotation(R(17),4,'Z')@Matrix.Rotation(R(68),4,'X')
     wl=cushion("wall",500,4,300,mat("paint",Base_Color=(.20,.25,.24),Roughness=.95),(0,95,200),r=.5,crown=0,res=50)
-    lp=mat("shade",Base_Color=(.9,.75,.5),Roughness=.9); inp(lp,"Emission Color").default_value=(1,.62,.28,1); inp(lp,"Emission Strength").default_value=7; lathe("lamp",[(17,0),(12,24)],[lp],0,loc=(-88,78,62))
+    lp=mat("shade",Base_Color=(.9,.75,.5),Roughness=.9); inp(lp,"Emission Color").default_value=(1,.62,.28,1); inp(lp,"Emission Strength").default_value=7; lathe("lamp",[(1e-4,1),(17,0),(12,24)],[lp],0,loc=(-88,78,62))
     area((-85,60,75),(0,0,0),18,60000,(1,.60,.30)); area((90,-60,70),(0,0,0),45,52000,(.70,.83,1)); area((-20,-60,90),(0,0,0),30,26000,(1,.85,.7))
-    c=camera(34,3.5); g_=lambda f:np.array([np.interp(stime(f),O[:,0],O[:,k]) for k in range(1,8)])
+    c=camera(38,3.5); g_=lambda f:np.array([np.interp(stime(f),O[:,0],O[:,k]) for k in range(1,8)])
     def pm(f):
         v=g_(f); q=v[3:]/np.linalg.norm(v[3:]); return Matrix.Translation(v[:3])@Matrix(sim.q2m(q)).to_4x4()@Matrix.Rotation(math.pi,4,'Z')
     end=pm(200).translation
     def xf(f):
         P.root.matrix_world=Matrix.Translation((0,0,.002*math.sin(f*1.7)))@pm(f); t=f/108; p=P.root.matrix_world.translation; k=sm((f-46)/56)
-        tg=Vector((p.x*.72+end.x*.28,p.y*.7+end.y*.3,max(p.z,0)*.80)); cam=Vector((14,-58,27)).lerp(Vector((8,-27,23)),k)
+        tg=Vector((p.x*.72+end.x*.28,p.y*.7+end.y*.3,max(p.z,0)*.80)); cam=Vector((14,-58,27)).lerp(Vector((7.5,-22,20)),k)
         look(c,cam+shake(f,.35,1.3,4),tg,roll=-2+2*t,focus=p)
     peak=[0.]
     def me(f):
@@ -263,14 +263,14 @@ def s6():
     return dict(n=108,xf=xf,mov=[c,P.root],me=me,ui=lambda f:("couch",f/24,min(1,max(0,(f-74)/12))),phone=P,cfg=dict(spp=44))
 # ---------- 7 slides to a stop ----------
 def s7():
-    P=phone(); screen(P,None); world('apartment',.6,rot=90); cushion('wall',500,4,300,mat('paint',Base_Color=(.30,.25,.20),Roughness=.95),(0,130,120),r=.5,crown=0,res=60); area((20,64,25),(0,0,0),84,16000,(1,.86,.70),sizey=26); tabletop(wood("wal",*WALNUT,rough=.30),220,160)
+    P=phone(); screen(P,None); world('apartment',.6,rot=90); cushion('wall',500,4,300,mat('paint',Base_Color=(.30,.25,.20),Roughness=.95),(0,130,120),r=.5,crown=0,res=60); area((20,64,25),(0,0,0),84,9500,(1,.86,.70),sizey=26); tabletop(wood("wal",*WALNUT,rough=.30),220,160)
     blinds((85,95,60),(0,0,0),6.5,(1,.76,.50),ang=-12,gap=8); area((60,70,40),(0,0,0),40,16000,(1,.86,.7)); area((-50,-20,40),(0,0,0),34,6000,(.6,.76,1))
     mug((-21,34,0),(.16,.19,.20),rz=60); book(15,21,2,(.42,.30,.16),(22,40,0),-20); c=camera(52,2.6)
     def xf(f):
         t=min(1,max(0,f/34)); e=1-(1-t)**2.0; x=30*(1-e); y=26*(1-e); rz=150-205*(1-(1-t)**2.0)+205-150
         P.root.matrix_world=Matrix.Translation((x,y+1,T/2+.002+.002*math.sin(f*1.7)))@Matrix.Rotation(R(207+165*(1-e)),4,'Z')@Matrix.Rotation(R(180),4,'Y')
         k=f/60; look(c,Vector((-9+3.6*k,-31+3.5*k,9.5+1.2*k))+shake(f,.10,1,7),(.6+x*.35,.6+y*.3,.4),roll=0,focus=Vector((x+2.2*e,y-3.0*e,.8)))
-    return dict(n=60,xf=xf,mov=[c,P.root],ui=None,phone=P,cfg=dict(spp=44))
+    return dict(n=60,xf=xf,mov=[c,P.root],ui=None,phone=P,cfg=dict(spp=44,exposure=-.15))
 # ---------- 8 night desk ----------
 def s8():
     P=phone(emit=2.3); world('night',.35,rot=30); tabletop(wood("wal",*WALNUT,rough=.28),200,110)
